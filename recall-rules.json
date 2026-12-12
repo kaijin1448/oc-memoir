@@ -1,0 +1,10 @@
+{
+  "_note": "召回规则。match 里放「一出现就说明在踩这个坑」的特征词（小写子串匹配），不要放过于通用的词，否则注入会变成噪音。改这里不用改代码。ID 对应 memory book 里 ### <ID> 标题的编号。",
+  "enabled": true,
+  "maxEntries": 2,
+  "maxChars": 600,
+  "rules": [
+    { "match": ["乱码", "utf-8", "mojibake"], "ids": ["EX-1"] },
+    { "match": ["端口", "timeout", "连不上", "connect refused"], "ids": ["EX-2"] }
+  ]
+}

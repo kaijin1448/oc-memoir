@@ -1,0 +1,26 @@
+{
+  "_note": "查询扩展（qexp）正例集。本集跑在中性 fixture（test/fixture-book.mjs 的 8 页 + 6 干扰页），不指向本机活记忆册：正例必须同时满足「扩词关（OC_MEMORY_QEXP=0）时目标不在前 5」和「扩词开时目标是第 1、via 含 qexp」，否则这条该删，留着只会让断言空转。kw 是测试桩替模型返回的扩词（离线，不连真网关）。真实记忆册评测请用 --book 指册子、配私有集，私有集不入库。",
+  "positives": [
+    { "query": "新版上线后想撤回旧版本该怎么办", "targetRel": "20-projects/deploy-pipeline.md", "category": "换说法", "kw": ["回滚窗口", "回滚"] },
+    { "query": "接口卡住不动要等多久才放弃", "targetRel": "30-decisions/20260104-01-timeout-budget.md", "category": "换说法", "kw": ["超时预算", "等待"] },
+    { "query": "装第二遍会不会得到两份拷贝", "targetRel": "ref/OPS-0002.md", "category": "换说法", "kw": ["幂等", "重复执行"] },
+    { "query": "后端突然被打满是什么原因", "targetRel": "ref/OPS-0001.md", "category": "换说法", "kw": ["重试风暴", "缓存失效"] },
+
+    { "query": "how long is the rollback window", "targetRel": "20-projects/deploy-pipeline.md", "category": "跨语言", "kw": ["回滚窗口", "回滚"] },
+    { "query": "retry with backoff when the upstream times out", "targetRel": "ref/OPS-0001.md", "category": "跨语言", "kw": ["指数退避", "重试风暴"] },
+    { "query": "why does reinstalling create duplicate copies", "targetRel": "ref/OPS-0002.md", "category": "跨语言", "kw": ["重复执行", "多份副本"] },
+    { "query": "how many replicas does each shard have", "targetRel": "20-projects/search-cluster.md", "category": "跨语言", "kw": ["分片", "副本"] },
+
+    { "query": "救砖时间一般留多长", "targetRel": "20-projects/deploy-pipeline.md", "category": "业务别名", "kw": ["回滚窗口", "回滚"] },
+    { "query": "小流量那步要盯多久才放心", "targetRel": "30-decisions/20260103-01-canary-first.md", "category": "业务别名", "kw": ["金丝雀", "观察"] },
+    { "query": "等待时间能不能再砍一半", "targetRel": "30-decisions/20260104-01-timeout-budget.md", "category": "业务别名", "kw": ["超时预算", "等待"] },
+    { "query": "一份内容放几处拷贝才稳", "targetRel": "20-projects/search-cluster.md", "category": "业务别名", "kw": ["副本", "分片"] }
+  ],
+  "_negatives_note": "负例衡量「闲聊查询被扩成多少噪声」。噪声只算「没有任何原词命中、纯靠扩词才出现在结果里」的页（via 只有 qexp）；原词本来就命中的页不算——扩词没改变它该不该出现。周末那条的 kw 带 笑话，是给闸门留一个「只靠扩词命中的 note 页」的探针：默认 QEXP_TIERS 闸掉它，设 all 才放出来。",
+  "negatives": [
+    { "query": "今天天气怎么样", "kw": ["天气", "笑话"] },
+    { "query": "周末去哪儿玩", "kw": ["周末", "笑话"] },
+    { "query": "讲个笑话", "kw": ["笑话"] },
+    { "query": "晚饭吃什么", "kw": ["午饭"] }
+  ]
+}
