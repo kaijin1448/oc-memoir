@@ -29,8 +29,7 @@
     "scripts",
     "recall-rules.json",
     "memory",
-    "README.md",
-    "CHANGELOG.md"
+    "README.md"
   ],
   "engines": {
     "node": ">=20"

@@ -27,7 +27,7 @@
                              └──────────────────────┘
 ```
 
-- **版本**：1.9.0（见 `CHANGELOG.md`）
+- **版本**：1.9.0
 - **依赖**：无硬依赖。插件运行于 Node ≥ 20；SQLite 倒排索引用内置 `node:sqlite`（不可用时自动回退 JSON）；`distill` 需 `node:sqlite`
 - **许可**：MIT，全文见仓库根目录 `LICENSE`
 
