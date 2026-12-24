@@ -27,6 +27,8 @@ fs.writeFileSync(
   "utf8",
 );
 
+process.env.OC_SHARED_SKILLS = "0";
+process.env.OC_SHARED_AGENTS = "0";
 process.env.OC_MEMORY_BOOK = BOOK;
 process.env.OC_MEMORY_LOG = path.join(TMP, "plugin.log");
 delete process.env.OC_MEMORY_RECALL;

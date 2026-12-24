@@ -28,8 +28,11 @@ import { loadIndex } from "../lib/index.js";
 import { backup as doBackup, verify as verifyBackup, restore as restoreBackup, defaultOutDir } from "../lib/backup.js";
 import { dueCheck, consolidate as runConsolidate, THRESHOLD } from "../lib/consolidate.js";
 import { enrichFile, enrichStats, plan as planEnrich, runEnrich, showEnrich } from "../lib/enrich.js";
+import { defaultHome, legacyOpenCodeMemoryDir, migrateLegacyMemory, sharedMemoryDir, openCodeConfigDir } from "../lib/shared-memory.js";
+import { listSkillItems, pruneLegacySkillLinks, sharedSkillsDir, openCodeSkillsDir, dshUserSkillsDir } from "../lib/skills-bridge.js";
+import { sharedAgentsFilePath, readSharedAgentsBody, ensureSharedAgentsFile } from "../lib/agents-bridge.js";
 
-const VERSION = "1.9.0";
+const VERSION = "1.11.1";
 
 function parseArgs(argv) {
   const out = { _: [], json: false, stale: true };
@@ -40,7 +43,7 @@ function parseArgs(argv) {
       continue;
     }
     const key = a.replace(/^--?/, "");
-    if (["json", "apply", "project", "help", "version", "dry-run", "if-due", "all"].includes(key))
+    if (["json", "apply", "project", "help", "version", "dry-run", "if-due", "all", "prune"].includes(key))
       out[key === "dry-run" ? "dryRun" : key === "if-due" ? "ifDue" : key] = true;
     else if (key === "no-stale") out.stale = false;
     else {
@@ -56,7 +59,7 @@ function parseArgs(argv) {
 }
 
 function homeDir() {
-  return process.env.USERPROFILE || process.env.HOME || "";
+  return defaultHome();
 }
 
 function resolveBook(args) {
@@ -66,7 +69,8 @@ function resolveBook(args) {
   const cands = [
     process.env.OC_MEMORY_BOOK,
     path.join(process.cwd(), ".opencode", "memory"),
-    homeDir() ? path.join(homeDir(), ".config", "opencode", "memory") : "",
+    sharedMemoryDir(homeDir()),
+    legacyOpenCodeMemoryDir(homeDir()), // 只读兜底：迁移尚未发生时也能查到旧册，绝不在 resolveBook 里搬目录
   ];
   for (const c of cands) {
     if (!c) continue;
@@ -106,8 +110,9 @@ function cmdInit(args) {
     args.book ||
     (args.project
       ? path.join(process.cwd(), ".opencode", "memory")
-      : path.join(homeDir(), ".config", "opencode", "memory"));
+      : sharedMemoryDir(homeDir()));
 
+  if (!args.dir && !args.book && !args.project) migrateLegacyMemory({ home: homeDir(), target });
   // 骨架写入统一走 lib/init.js（插件自动建库用的是同一份）
   const { created, skipped } = initBook(target, { force: !!args.force });
 
@@ -1333,6 +1338,62 @@ function cmdEnrich(args) {
   });
 }
 
+// ---------------------------------------------------------------- shared-skills
+
+function cmdSharedSkills(args) {
+  const sharedDir = path.resolve(String(args.dir || sharedSkillsDir()));
+  const opencodeDir = openCodeSkillsDir();
+  const dshDir = dshUserSkillsDir();
+  if (args.prune) {
+    const legacyManifest = path.join(openCodeConfigDir(), "oc-memoir-skills.json");
+    if (!args.apply) {
+      emit(args, "清理旧版链接桥的残留链接（dry-run，加 --apply 执行）", { ok: true, dryRun: true, action: "prune" });
+      return 0;
+    }
+    const r = pruneLegacySkillLinks(legacyManifest);
+    emit(args, "已清理旧版残留链接 " + r.removed.length + " 条（仅删链接，不动真实技能）", { ok: true, ...r });
+    return 0;
+  }
+
+  const s = listSkillItems(sharedDir);
+  const o = listSkillItems(opencodeDir);
+  const d = listSkillItems(dshDir);
+  const oKeys = new Set(o.map((x) => x.name));
+  const dKeys = new Set(d.map((x) => x.name));
+  emit(args, [
+    "共享技能库（接口联邦模式，不建符号链接、不改配置文件）：",
+    "  共享目录 S：" + sharedDir + "（技能 " + s.length + " 项）→ OpenCode 经 ctx.skill.transform 读取，DSH 经 provider 读取",
+    "  OpenCode 原生目录：" + opencodeDir + "（技能 " + o.length + " 项）→ 自动共享给 DSH provider",
+    "  DSH 用户技能目录：" + dshDir + "（技能 " + d.length + " 项）→ 自动共享给 OpenCode ctx.skill.transform",
+    "  预估合并后 OpenCode 可见技能（按名称粗算）：" + new Set([...s.map(x=>x.name), ...o.map(x=>x.name), ...d.map(x=>x.name)]).size + " 个",
+    "  同名保护：宿主原生 id/name 优先，共享注入永不覆盖。",
+  ].join("\n"), { ok: true, sharedDir, opencodeDir, dshDir, shared: s.length, openCode: o.length, dsh: d.length });
+  return 0;
+}
+
+// ---------------------------------------------------------------- shared-agents
+
+function cmdSharedAgents(args) {
+  const file = sharedAgentsFilePath();
+  if (args.create) {
+    const p = ensureSharedAgentsFile();
+    emit(args, "共享文件已就绪（如已存在保持原样）：" + p, { ok: true, file: p });
+    return 0;
+  }
+  const body = readSharedAgentsBody();
+  let exists = false, bytes = 0;
+  try { const st = fs.statSync(file); exists = st.isFile(); bytes = st.size; } catch { /* missing */ }
+  const lines = [
+    "共享全局 AGENTS.md（单一共享文件注入 OpenCode 与 DSH；不改动任何原生 AGENTS.md）：",
+    "  共享文件： " + file + (exists ? "（" + bytes + " 字节）" : "（尚未创建，运行插件或加 --create 自动创建模板）"),
+    "  当前有效注入正文字数： " + body.length + "（HTML 注释不注入）",
+    "  开关：sharedAgents=false 或环境变量 OC_SHARED_AGENTS=0 关闭；自定义路径用 sharedAgentsFile / OC_SHARED_AGENTS_FILE。",
+    "  提示：请直接编辑上面的共享文件，把想让 OpenCode 和 DSH 共同遵守的规则写在注释外面。"
+  ];
+  emit(args, lines.join("\n"), { ok: true, file, exists, bytes, bodyChars: body.length });
+  return 0;
+}
+
 function help() {
   return `oc-memoir v${VERSION}
 
@@ -1346,6 +1407,8 @@ function help() {
   oc-memoir view [--open] [--out <file>] [--chars <n>]  生成本地 HTML 视图
   oc-memoir audit [--json] [--ignore A-1,A-2]           一致性检查
   oc-memoir skills [list|promote|decay] [--apply]       经验卡长技能：草拟技能页 / 沉降
+  oc-memoir shared-skills                               查看共享技能库（~/skills）三源状态
+  oc-memoir shared-agents [--create]                         共享全局 AGENTS.md 状态与创建模板（不改原生文件）
         promote 追加 --all（不限条数）/ --limit <n>（只草拟前 n 条）
   oc-memoir why "<问题>" [--strict] [--limit <n>]       逐词解释一次检索：权重/回执/BM25/关联
   oc-memoir injected [<会话>] [--session <id>] [--log <file>]  看本会话注入过哪些索引条目与召回页
@@ -1359,7 +1422,7 @@ function help() {
   oc-memoir help | --version
 
 通用选项：
-  --book <dir>   记忆册目录（默认 .opencode/memory → ~/.config/opencode/memory）
+  --book <dir>   记忆册目录（默认 .opencode/memory → ~/memory）
   --db <file>    opencode 会话库（默认 ~/.local/share/opencode/opencode.db）
   --out <file>   报告写到文件        --json  输出 JSON
 
@@ -1384,6 +1447,8 @@ async function main() {
   if (cmd === "view") return cmdView(args);
   if (cmd === "audit") return cmdAudit(args);
   if (cmd === "skills") return cmdSkills(args);
+  if (cmd === "shared-skills") return cmdSharedSkills(args);
+  if (cmd === "shared-agents") return cmdSharedAgents(args);
   if (cmd === "why") return cmdWhy(args);
   if (cmd === "injected") return cmdInjected(args);
   if (cmd === "synonyms") return cmdSynonyms(args);

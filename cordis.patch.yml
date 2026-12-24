@@ -1,0 +1,7 @@
+- insert:
+    - id: oc-memoir
+      name: oc-memoir
+      # config:
+      #   projectMemory: off     # 设为 off 时始终使用共享册 ~/memory（两个 Harness 共用同一本）；默认 auto 保留项目册优先
+      #   autoInit: true
+      #   migrate: true

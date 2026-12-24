@@ -1,16 +1,19 @@
 {
   "name": "oc-memoir",
-  "version": "1.9.0",
+  "version": "1.11.1",
   "type": "module",
-  "description": "A complete local Markdown memory system for OpenCode 2.x: two-layer recall, honest search receipts, supersede chains, auto recall rules, doctor and HTML view — zero dependencies, git-friendly.",
+  "description": "A shared local Markdown memory system for OpenCode and DeepSeek Harness: two-layer recall, search receipts, supersede chains, auto recall rules, doctor and HTML view — zero dependencies, git-friendly.",
   "keywords": [
     "opencode",
     "opencode-plugin",
+    "dsh",
+    "dsh-plugin",
     "memory",
     "recall",
     "agent"
   ],
   "license": "MIT",
+  "main": "./index.js",
   "exports": {
     ".": "./index.js",
     "./package.json": "./package.json",
@@ -28,14 +31,20 @@
     "lib",
     "scripts",
     "recall-rules.json",
-    "memory",
-    "README.md"
+    "cordis.patch.yml",
+    "README.md",
+    "examples"
   ],
   "engines": {
     "node": ">=20"
   },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
   "scripts": {
-    "test": "node test/run.mjs && node test/tools.mjs && node test/validity.mjs && node test/cards.mjs && node test/cli.mjs && node test/product.mjs && node test/features.mjs && node test/features2.mjs && node test/features3.mjs && node test/snippet.mjs && node test/consolidate.mjs && node test/commands.mjs && node test/features4.mjs && node test/enrich.mjs && node test/mix.mjs && node test/qexp-fix.mjs && node test/scope.mjs && node test/inject.mjs && node test/health.mjs && node test/install.mjs && node test/qexp-eval.mjs && node test/homophone.mjs && node test/lessons-auto.mjs",
+    "test": "node test/run.mjs && node test/tools.mjs && node test/validity.mjs && node test/cards.mjs && node test/cli.mjs && node test/product.mjs && node test/features.mjs && node test/features2.mjs && node test/features3.mjs && node test/snippet.mjs && node test/consolidate.mjs && node test/commands.mjs && node test/features4.mjs && node test/enrich.mjs && node test/mix.mjs && node test/qexp-fix.mjs && node test/scope.mjs && node test/inject.mjs && node test/health.mjs && node test/install.mjs && node test/qexp-eval.mjs && node test/homophone.mjs && node test/lessons-auto.mjs && node test/dsh.mjs && node test/skills.mjs && node test/robustness.mjs && node test/agents.mjs",
     "test:plugin": "node test/run.mjs",
     "test:commands": "node test/commands.mjs",
     "test:store": "node test/tools.mjs",

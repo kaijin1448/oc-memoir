@@ -22,7 +22,7 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "ocmr-scope-"));
 const projDir = path.join(TMP, "proj");
 const projBook = path.join(projDir, ".opencode", "memory");
 const homeDir = path.join(TMP, "home");
-const homeBook = path.join(homeDir, ".config", "opencode", "memory");
+const homeBook = path.join(homeDir, "memory");
 scaffold(projBook);
 scaffold(homeBook);
 
@@ -60,10 +60,16 @@ check(
 
 // ---------- 3) 插件级：假宿主 ----------
 process.env.USERPROFILE = homeDir;
+process.env.OC_SHARED_SKILLS = "0";
+process.env.OC_SHARED_AGENTS = "0";
+const savedOpencodeConfigDir = process.env.OPENCODE_CONFIG_DIR;
+delete process.env.OPENCODE_CONFIG_DIR;
+delete process.env.OC_MEMORY_SHARED_DIR;
 delete process.env.OC_MEMORY_BOOK;
 delete process.env.OC_MEMORY_RECALL;
 delete process.env.OC_MEMORY_AUTO_INIT;
 delete process.env.OC_MEMORY_PROJECT_MEMORY;
+
 
 const { default: plugin } = await import(pathToFileURL(path.join(PKG, "index.js")).href);
 
@@ -133,6 +139,8 @@ function logFor(name) {
 
 try {
   fs.rmSync(TMP, { recursive: true, force: true });
+try { delete process.env.OC_MEMORY_SHARED_DIR; } catch { /* ignore */ }
+if (savedOpencodeConfigDir !== undefined) process.env.OPENCODE_CONFIG_DIR = savedOpencodeConfigDir;
 } catch {
   /* ignore */
 }

@@ -137,6 +137,8 @@ check(
 );
 
 // ---------- 6) 注册：5 个都上去，execute 能拿到 CLI 输出 ----------
+const { initBook: initTestBook } = await import("../lib/init.js");
+initTestBook(path.join(TMP, "book")); // scaffoldSection6Book
 const realCli = path.join(HERE, "..", "bin", "cli.js");
 const added = [];
 const ctx = {
@@ -163,6 +165,23 @@ check(
 const doctor = added.find((d) => d.name === "mem-doctor");
 const out = await doctor.execute({ sessionID: "ses_test", prompt: { text: "" } });
 check("mem-doctor 真跑并返回正文", typeof out === "string" && out.length > 0, String(out).slice(0, 80));
+
+// 回归：registerCommands 必须把 bookDir 作为 --book 传给 CLI，不能回落到用户默认册
+const echoArgvCli = path.join(TMP, "echo-argv.mjs");
+fs.writeFileSync(echoArgvCli, "console.log(JSON.stringify(process.argv.slice(2)));\n", "utf8");
+const argvAdded = [];
+await registerCommands(
+  { command: { transform: async (fn) => fn({ add: (d) => argvAdded.push(d) }) } },
+  { bookDir: path.join(TMP, "指定记忆册"), log: () => {}, cliPath: echoArgvCli, timeout: 10000, verify: false },
+);
+const bodyOf = (s) => String(s).slice(String(s).indexOf("\n") + 1);
+const argvDoctor = JSON.parse(bodyOf(await argvAdded.find((d) => d.name === "mem-doctor").execute({ prompt: { text: "" } })));
+const argvWhy = JSON.parse(bodyOf(await argvAdded.find((d) => d.name === "mem-why").execute({ prompt: { text: "测试词" } })));
+check("斜杠命令透传 --book 到 CLI",
+  argvDoctor.includes("--book") && argvDoctor.includes(path.join(TMP, "指定记忆册")) &&
+  argvWhy.includes("--book") && argvWhy.includes("测试词"),
+  JSON.stringify({ argvDoctor, argvWhy }));
+
 
 // ---------- 6b) 宿主惰性执行回调：await transform 不跑回调 → 必须回查 command.list ----------
 const deferredAdded = [];

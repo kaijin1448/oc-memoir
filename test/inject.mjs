@@ -36,6 +36,8 @@ fs.writeFileSync(
 );
 
 const LOG = path.join(TMP, "plugin.log");
+process.env.OC_SHARED_SKILLS = "0";
+process.env.OC_SHARED_AGENTS = "0";
 process.env.OC_MEMORY_BOOK = BOOK;
 process.env.OC_MEMORY_LOG = LOG;
 delete process.env.OC_MEMORY_RECALL;
@@ -63,9 +65,9 @@ async function fire(sessionID, text) {
 }
 
 // 1) 第一次发言：命中决策标题 → 协议 + 索引 + 召回各一条
-await fire("ses_inject_1", "选 Markdown 而不是 SQLite 做记忆体，这事后来怎么定的？");
+await fire("test_session_inject_1", "选 Markdown 而不是 SQLite 做记忆体，这事后来怎么定的？");
 // 2) 第二次发言：同一段召回内容 → 去重（items=- 的召回行）
-await fire("ses_inject_1", "选 Markdown 而不是 SQLite 做记忆体，再说一次");
+await fire("test_session_inject_1", "选 Markdown 而不是 SQLite 做记忆体，再说一次");
 
 const raw = fs.readFileSync(LOG, "utf8");
 const injectLines = raw.split(/\r?\n/).filter((l) => /\] inject session=/.test(l));
@@ -82,7 +84,7 @@ check(
 );
 
 // 3) CLI 读回（JSON）
-const r = spawnSync(process.execPath, [CLI, "injected", "--session", "ses_inject_1", "--json", "--log", LOG], {
+const r = spawnSync(process.execPath, [CLI, "injected", "--session", "test_session_inject_1", "--json", "--log", LOG], {
   encoding: "utf8",
 });
 let rows = null;
@@ -103,7 +105,7 @@ check(
   !!rows?.recall?.[0]?.items?.length && rows.recall[0].items.some((x) => x.includes("30-decisions/")),
   JSON.stringify(rows?.recall),
 );
-check("file / session 字段回填", rows?.file === LOG && rows?.session === "ses_inject_1", `${rows?.file} / ${rows?.session}`);
+check("file / session 字段回填", rows?.file === LOG && rows?.session === "test_session_inject_1", `${rows?.file} / ${rows?.session}`);
 
 // 4) 未给会话 → 取日志最后一条的会话
 const rAuto = spawnSync(process.execPath, [CLI, "injected", "--json", "--log", LOG], { encoding: "utf8" });
@@ -113,7 +115,7 @@ try {
 } catch {
   auto = null;
 }
-check("未给会话时取最后一条记录的会话", rAuto.status === 0 && auto?.session === "ses_inject_1", auto?.session || "-");
+check("未给会话时取最后一条记录的会话", rAuto.status === 0 && auto?.session === "test_session_inject_1", auto?.session || "-");
 
 // 5) 查不存在的会话 → 明确说没有，exit 1
 const rNone = spawnSync(process.execPath, [CLI, "injected", "--session", "ses_nope", "--log", LOG], {

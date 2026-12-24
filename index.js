@@ -13,7 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadBook, loadRules, recall } from "./lib/book.js";
+import { loadBook, loadRules, recall, bookStamp } from "./lib/book.js";
 import { buildCards, standingIndex, recallCards } from "./lib/cards.js";
 import { buildTools } from "./lib/tools.js";
 import { PROTOCOL_SHORT } from "./lib/protocol.js";
@@ -23,12 +23,15 @@ import { record as recordLesson, autoDraft, loadLessons } from "./lib/lessons.js
 import { initBook } from "./lib/init.js";
 import { registerCommands } from "./lib/commands.js";
 import { projectMemoryMode, resolveBookDir } from "./lib/scope.js";
+import { defaultHome, migrateLegacyMemory, sharedMemoryDir, openCodeConfigDir } from "./lib/shared-memory.js";
+import { registerOpenCodeSkillsBridge } from "./lib/skills-bridge.js";
+import { attachOpenCodeSharedAgents } from "./lib/agents-bridge.js";
+import { apply as dshApply, inject as dshInject, name as dshName } from "./lib/dsh.js";
 
 const CACHE_MS = 60_000;
 
 function homeConfigMemory() {
-  const home = process.env.USERPROFILE || process.env.HOME || "";
-  return home ? path.join(home, ".config", "opencode", "memory") : "";
+  return sharedMemoryDir();
 }
 
 function expandHome(p) {
@@ -50,8 +53,11 @@ function explicitBookTarget(options) {
   return "";
 }
 
-export default {
+const plugin = {
   id: "oc-memoir",
+  name: dshName,
+  inject: dshInject,
+  apply: dshApply,
 
   async setup(ctx) {
     const options = ctx?.options || {};
@@ -74,6 +80,11 @@ export default {
     // 显式配置优先：指了哪就是哪（哪怕还不存在），不再静默改用 home 那本书。
     const mode = projectMemoryMode(options);
     const explicit = explicitBookTarget(options);
+    if (!explicit && mode !== "only") {
+      if (options.migrate !== false && !["0", "off", "false"].includes(String(process.env.OC_MEMORY_MIGRATE ?? "").toLowerCase())) {
+        migrateLegacyMemory({ home: defaultHome(), log });
+      }
+    }
     let bookDir = resolveBookDir({
       explicit,
       projectDir,
@@ -105,6 +116,23 @@ export default {
       }
     }
 
+    let skillsBridge = null;
+    const skillsBridgeOff = options.sharedSkills === false || ["0", "off", "false"].includes(String(process.env.OC_SHARED_SKILLS ?? "").toLowerCase());
+    if (!skillsBridgeOff) {
+      try {
+        skillsBridge = await registerOpenCodeSkillsBridge(ctx, { options, log });
+      } catch (e) {
+        log("skills-bridge-start-failed: " + ((e && e.message) || e));
+      }
+    }
+
+    let agentsBridge = null;
+    try {
+      agentsBridge = attachOpenCodeSharedAgents(ctx, { options, log });
+    } catch (e) {
+      log("agents-bridge-start-failed: " + ((e && e.message) || e));
+    }
+
     const rulesFile =
       options.rulesFile ||
       process.env.OC_MEMORY_RULES ||
@@ -122,6 +150,16 @@ export default {
       lastBlock: new Map(),
       protocolSent: new Set(),
       indexSent: new Set(),
+      bookStamp: "",
+    };
+
+    const syncExternalStamp = () => {
+      if (!bookDir) return;
+      const cur = bookStamp(bookDir);
+      if (cur !== state.bookStamp) {
+        state.bookStamp = cur;
+        state.bookAt = 0; state.cardsAt = 0; state.linkAt = 0; state.rulesAt = 0;
+      }
     };
 
     function disabled() {
@@ -137,6 +175,7 @@ export default {
     }
 
     const book = () => {
+      syncExternalStamp();
       const now = Date.now();
       if (now - state.bookAt < CACHE_MS && state.book.size) return state.book;
       state.book = loadBook(bookDir);
@@ -145,6 +184,7 @@ export default {
     };
 
     const cards = () => {
+      syncExternalStamp();
       const now = Date.now();
       if (now - state.cardsAt < CACHE_MS && state.cards.length) return state.cards;
       state.cards = buildCards(bookDir);
@@ -153,6 +193,7 @@ export default {
     };
 
     const linkCtx = () => {
+      syncExternalStamp();
       const now = Date.now();
       if (now - state.linkAt < CACHE_MS && state.linkCtx) return state.linkCtx;
       try {
@@ -166,6 +207,7 @@ export default {
     };
 
     const cfg = () => {
+      syncExternalStamp();
       const now = Date.now();
       if (now - state.rulesAt < CACHE_MS && state.cfg) return state.cfg;
       const c = loadRules(rulesFile);
@@ -355,6 +397,13 @@ export default {
       log(`hook-register-failed: ${(e && e.message) || e}`);
     }
 
-    return () => log("plugin disposed");
+    return () => {
+      try { skillsBridge?.dispose?.(); } catch { /* ignore */ }
+      try { agentsBridge?.dispose?.(); } catch { /* ignore */ }
+      log("plugin disposed");
+    };
   },
 };
+
+export default plugin;
+export { dshName as name, dshInject as inject, dshApply as apply };

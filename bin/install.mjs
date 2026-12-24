@@ -11,6 +11,7 @@ import os from "node:os"
 import path from "node:path"
 import { execFileSync } from "node:child_process"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { migrateLegacyMemory, sharedMemoryDir } from "../lib/shared-memory.js"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PKG_ROOT = path.resolve(HERE, "..")
@@ -39,6 +40,7 @@ const m = await import(url.pathToFileURL(process.env.OC_MEMOIR_CHECK).href)
 const d = m.default
 if (!d || typeof d !== "object") { console.error("default 不是对象"); process.exit(9) }
 if (typeof d.setup !== "function") { console.error("default.setup 不是函数"); process.exit(9) }
+if (typeof d.apply !== "function") { console.error("default.apply 不是函数"); process.exit(9) }
 `
 
 function timestamp() {
@@ -116,12 +118,15 @@ async function main() {
   const pluginsDir = path.join(configDir, "plugins")
   const target = path.join(pluginsDir, PLUGIN_NAME)
   const bookArg = argValue("--book")
-  const bookDir = path.resolve(expandHome(bookArg || path.join(configDir, "memory")))
+  const bookDir = bookArg ? path.resolve(expandHome(bookArg)) : sharedMemoryDir(os.homedir())
   const backups = fs.existsSync(pluginsDir)
     ? fs.readdirSync(pluginsDir).filter((n) => n.startsWith(`${PLUGIN_NAME}.bak-`)).length
     : 0
   const hasPlugin = fs.existsSync(target)
 
+  const pointerFile = path.join(configDir, "oc-memoir-home")
+  const cliScript = path.join(PKG_ROOT, "bin", "cli.js")
+  const writePointer = !fs.existsSync(pointerFile) && fs.existsSync(cliScript)
   const plan = []
   plan.push(`复制 ${path.relative(PKG_ROOT, DIST)} → ${target}`)
   plan.push(
@@ -129,7 +134,11 @@ async function main() {
       ? `备份旧插件 → ${path.join(pluginsDir, `${PLUGIN_NAME}.bak-<时间戳>`)}（现有 ${backups} 份）`
       : "备份旧插件：跳过（目标不存在，首次安装）",
   )
-  plan.push("自检：import 新文件，断言 default.setup 是函数")
+  plan.push("自检：import 新文件，断言 default.setup 与 default.apply 是函数")
+  plan.push(writePointer ? `CLI 指针：写入 ${pointerFile} → ${PKG_ROOT}` : "CLI 指针：已存在或不适用，保持原样")
+  if (!NO_INIT && !bookArg && fs.existsSync(path.join(configDir, "memory")) && !fs.existsSync(bookDir)) {
+    plan.push(`记忆册：迁移旧目录 ${path.join(configDir, "memory")} → ${bookDir}`)
+  }
   if (NO_INIT) plan.push(`记忆册：跳过（--no-init）`)
   else
     plan.push(
@@ -193,6 +202,19 @@ async function main() {
     throw new Error(`自检失败，已删除刚复制的文件：${detail}`)
   }
 
+  if (writePointer) {
+    fs.writeFileSync(pointerFile, PKG_ROOT + "\n", "utf8")
+  }
+
+  if (!NO_INIT && !bookArg) {
+    migrateLegacyMemory({
+      home: os.homedir(),
+      target: bookDir,
+      legacy: path.join(configDir, "memory"),
+      log: (line) => console.log("  " + line),
+    });
+  }
+
   // 记忆册：只在不存在 MEMORY.md 时按需初始化（复用 lib/init.js，不自己造目录结构）。
   // 已有 MEMORY.md 一律不碰——那是用户的活记忆。
   let bookNote
@@ -210,7 +232,8 @@ async function main() {
   console.log(`已安装 oc-memoir → ${target}`)
   console.log(`  来源：${path.relative(PKG_ROOT, DIST)}（${fs.statSync(DIST).size} 字节）`)
   console.log(`  备份：${backup ? path.basename(backup) : "无（首次安装）"}`)
-  console.log("  自检：default.setup 可加载")
+  console.log("  自检：default.setup 与 default.apply 可加载")
+  if (writePointer) console.log(`  CLI 指针：${pointerFile}`)
   console.log(`  记忆册：${bookNote}`)
   console.log("重启 OpenCode 生效。")
   return 0

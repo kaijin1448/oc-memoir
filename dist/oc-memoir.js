@@ -1,8 +1,8 @@
 // index.js
-import fs19 from "node:fs";
-import os5 from "node:os";
-import path19 from "node:path";
-import { fileURLToPath } from "node:url";
+import fs24 from "node:fs";
+import os7 from "node:os";
+import path24 from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // lib/book.js
 import fs from "node:fs";
@@ -56,18 +56,44 @@ function loadBook(dir) {
   }
   return entries;
 }
-function loadRules(file) {
+function sleepSyncMs(ms) {
   try {
-    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
-    return {
-      enabled: raw.enabled !== false,
-      maxEntries: Math.max(1, Number(raw.maxEntries) || 2),
-      maxChars: Math.max(120, Number(raw.maxChars) || 600),
-      rules: Array.isArray(raw.rules) ? raw.rules : []
-    };
-  } catch {
-    return { enabled: false, maxEntries: 2, maxChars: 600, rules: [], error: "rules-unreadable" };
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {}
+}
+function loadRules(file, retries = 3) {
+  const maxAttempts = Math.max(1, Number(retries) || 1);
+  for (let attempt = 0;attempt < maxAttempts; attempt++) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (!raw || typeof raw !== "object" || Array.isArray(raw))
+        throw new Error("rules-not-object");
+      return {
+        enabled: raw.enabled !== false,
+        maxEntries: Math.max(1, Number(raw.maxEntries) || 2),
+        maxChars: Math.max(120, Number(raw.maxChars) || 600),
+        rules: Array.isArray(raw.rules) ? raw.rules : []
+      };
+    } catch {
+      if (attempt + 1 < maxAttempts)
+        sleepSyncMs(12 * (attempt + 1));
+    }
   }
+  return { enabled: true, maxEntries: 2, maxChars: 600, rules: [], error: "rules-unreadable" };
+}
+function bookStamp(dir) {
+  if (!dir)
+    return "";
+  let out = "";
+  for (const rel of ["MEMORY.md", "recall-rules.json", "10-profile", "20-projects", "30-decisions", "ref", "50-weekly"]) {
+    try {
+      const st = fs.statSync(path.join(dir, rel));
+      out += rel + ":" + st.mtimeMs + ":" + st.size + ";";
+    } catch {
+      out += rel + ":x;";
+    }
+  }
+  return out;
 }
 function pickLines(body, maxChars = 240) {
   const lines = String(body).split(/\r?\n/);
@@ -485,16 +511,127 @@ ${id}`, ids };
 }
 
 // lib/tools.js
-import fs15 from "node:fs";
-import path15 from "node:path";
+import fs16 from "node:fs";
+import path16 from "node:path";
 
 // lib/store.js
-import fs7 from "node:fs";
-import path7 from "node:path";
+import fs8 from "node:fs";
 
-// lib/rules.js
+// lib/file-lock.js
 import fs3 from "node:fs";
 import path3 from "node:path";
+var DEPTH_KEY = Symbol.for("oc-memoir.fileLockDepth");
+var SLEEP_VIEW = new Int32Array(new SharedArrayBuffer(4));
+var tmpCounter = 0;
+function depthMap() {
+  return globalThis[DEPTH_KEY] || (globalThis[DEPTH_KEY] = new Map);
+}
+function sleepSync(ms) {
+  try {
+    Atomics.wait(SLEEP_VIEW, 0, 0, Math.max(1, Math.round(ms)));
+  } catch {}
+}
+function atomicWriteFileSync(file, content) {
+  const dir = path3.dirname(file);
+  fs3.mkdirSync(dir, { recursive: true });
+  const tmp = path3.join(dir, "." + path3.basename(file) + "." + process.pid + "." + ++tmpCounter + ".tmp");
+  try {
+    fs3.writeFileSync(tmp, content, "utf8");
+    for (let attempt = 0;; attempt++) {
+      try {
+        fs3.renameSync(tmp, file);
+        return;
+      } catch (e) {
+        if (attempt >= 3) {
+          try {
+            fs3.unlinkSync(tmp);
+          } catch {}
+          fs3.writeFileSync(file, content, "utf8");
+          return;
+        }
+        sleepSync(10 * (attempt + 1));
+      }
+    }
+  } finally {
+    try {
+      if (fs3.existsSync(tmp))
+        fs3.unlinkSync(tmp);
+    } catch {}
+  }
+}
+function withFileLock(lockFile, fn, { timeoutMs = 2500, staleMs = 20000, pollMs = 25 } = {}) {
+  const key = process.platform === "win32" ? path3.resolve(lockFile).toLowerCase() : path3.resolve(lockFile);
+  const depths = depthMap();
+  const curDepth = depths.get(key) || 0;
+  if (curDepth > 0) {
+    depths.set(key, curDepth + 1);
+    try {
+      return fn();
+    } finally {
+      depths.set(key, curDepth);
+    }
+  }
+  const lockDir = path3.dirname(lockFile);
+  try {
+    fs3.mkdirSync(lockDir, { recursive: true });
+  } catch {}
+  const deadline = Date.now() + Math.max(100, timeoutMs);
+  let fd = null;
+  while (Date.now() <= deadline) {
+    try {
+      fd = fs3.openSync(lockFile, "wx");
+      try {
+        fs3.writeFileSync(fd, String(process.pid) + `
+` + String(Date.now()), "utf8");
+      } catch {}
+      break;
+    } catch (e) {
+      if (e && e.code === "EEXIST") {
+        try {
+          const st = fs3.statSync(lockFile);
+          if (Date.now() - st.mtimeMs > staleMs) {
+            try {
+              fs3.unlinkSync(lockFile);
+            } catch {}
+            continue;
+          }
+        } catch {
+          continue;
+        }
+        sleepSync(pollMs);
+        continue;
+      }
+      fd = null;
+      break;
+    }
+  }
+  if (fd === null)
+    return fn();
+  depths.set(key, 1);
+  try {
+    return fn();
+  } finally {
+    depths.delete(key);
+    try {
+      fs3.closeSync(fd);
+    } catch {}
+    try {
+      fs3.unlinkSync(lockFile);
+    } catch {}
+  }
+}
+function withBookLock(bookDir, fn, opts) {
+  if (!bookDir)
+    return fn();
+  return withFileLock(path3.join(bookDir, ".state", "write.lock"), fn, opts);
+}
+
+// lib/store.js
+import path8 from "node:path";
+
+// lib/rules.js
+import fs4 from "node:fs";
+import path4 from "node:path";
 var STOP = new Set([
   "the",
   "and",
@@ -703,7 +840,7 @@ function deriveTokens({ title = "", tags = [], body = "" } = {}) {
 }
 function readRules(file) {
   try {
-    const raw = JSON.parse(fs3.readFileSync(file, "utf8"));
+    const raw = JSON.parse(fs4.readFileSync(file, "utf8"));
     if (!raw || typeof raw !== "object")
       throw new Error("bad");
     if (!Array.isArray(raw.rules))
@@ -713,10 +850,10 @@ function readRules(file) {
     return null;
   }
 }
-function appendAutoRule(bookDir, { id, title, tags, body, maxRules = 400, refreshAuto = false } = {}) {
+function appendAutoRuleImpl(bookDir, { id, title, tags, body, maxRules = 400, refreshAuto = false } = {}) {
   if (!bookDir || !id)
     return { added: false, reason: "bad-input" };
-  const file = path3.join(bookDir, "recall-rules.json");
+  const file = path4.join(bookDir, "recall-rules.json");
   const raw = readRules(file) || {
     _note: "自动召回规则：match 放症状特征词（小写子串），ids 指向 ref/ 里条目的编号。",
     enabled: true,
@@ -733,8 +870,8 @@ function appendAutoRule(bookDir, { id, title, tags, body, maxRules = 400, refres
       return { added: false, reason: "no-tokens", file };
     existing.match = tokens;
     existing.updated = new Date().toISOString().slice(0, 10);
-    fs3.writeFileSync(file, JSON.stringify(raw, null, 2) + `
-`, "utf8");
+    atomicWriteFileSync(file, JSON.stringify(raw, null, 2) + `
+`);
     return { added: false, updated: true, tokens, file };
   }
   if (raw.rules.length >= maxRules)
@@ -748,22 +885,25 @@ function appendAutoRule(bookDir, { id, title, tags, body, maxRules = 400, refres
     auto: true,
     created: new Date().toISOString().slice(0, 10)
   });
-  fs3.writeFileSync(file, JSON.stringify(raw, null, 2) + `
-`, "utf8");
+  atomicWriteFileSync(file, JSON.stringify(raw, null, 2) + `
+`);
   return { added: true, tokens, file };
+}
+function appendAutoRule(bookDir, args = {}) {
+  return withBookLock(bookDir, () => appendAutoRuleImpl(bookDir, args));
 }
 
 // lib/sqlite-index.js
-import fs6 from "node:fs";
+import fs7 from "node:fs";
 import os2 from "node:os";
-import path6 from "node:path";
+import path7 from "node:path";
 import crypto2 from "node:crypto";
 import { createRequire } from "node:module";
 
 // lib/index.js
-import fs5 from "node:fs";
+import fs6 from "node:fs";
 import os from "node:os";
-import path5 from "node:path";
+import path6 from "node:path";
 import crypto from "node:crypto";
 
 // lib/tokenize.js
@@ -788,19 +928,19 @@ function tokenize(q) {
 }
 
 // lib/sources.js
-import fs4 from "node:fs";
-import path4 from "node:path";
+import fs5 from "node:fs";
+import path5 from "node:path";
 function collectSources(bookDir) {
   const sources = [];
   const manifest = new Map;
   for (const file of walkMarkdown(bookDir)) {
     let st;
     try {
-      st = fs4.statSync(file);
+      st = fs5.statSync(file);
     } catch {
       continue;
     }
-    const rel = path4.relative(bookDir, file).replace(/\\/g, "/");
+    const rel = path5.relative(bookDir, file).replace(/\\/g, "/");
     manifest.set(file, { m: Math.round(st.mtimeMs), s: st.size });
     sources.push({ key: file, rel, abs: file });
   }
@@ -822,7 +962,7 @@ function tierOf2(rel) {
 }
 function cachePath(bookDir) {
   const h = crypto.createHash("sha1").update(String(bookDir)).digest("hex").slice(0, 16);
-  return path5.join(os.tmpdir(), "oc-memoir-idx", h + ".json");
+  return path6.join(os.tmpdir(), "oc-memoir-idx", h + ".json");
 }
 function dateOf2(text) {
   const m = text.match(/(?:updated|更新)[：:]\s*(\d{4}-\d{2}-\d{2})/);
@@ -874,7 +1014,7 @@ function buildIndex(bookDir) {
   for (const s of sources) {
     let text;
     try {
-      text = fs5.readFileSync(s.abs, "utf8");
+      text = fs6.readFileSync(s.abs, "utf8");
     } catch {
       continue;
     }
@@ -899,7 +1039,7 @@ function buildIndex(bookDir) {
   return { v: INDEX_VERSION, bookDir, files: manifestObj(manifest), docs };
 }
 function loadIndex(bookDir, { force = false } = {}) {
-  if (!bookDir || !fs5.existsSync(bookDir))
+  if (!bookDir || !fs6.existsSync(bookDir))
     return null;
   const cp = cachePath(bookDir);
   let current = null;
@@ -912,7 +1052,7 @@ function loadIndex(bookDir, { force = false } = {}) {
   };
   if (!force) {
     try {
-      const cached = JSON.parse(fs5.readFileSync(cp, "utf8"));
+      const cached = JSON.parse(fs6.readFileSync(cp, "utf8"));
       const snap = currentSnap();
       if (cached && cached.v === INDEX_VERSION && cached.bookDir === bookDir && sameManifest(snap.man, cached.files)) {
         return cached;
@@ -926,8 +1066,8 @@ function loadIndex(bookDir, { force = false } = {}) {
     return null;
   }
   try {
-    fs5.mkdirSync(path5.dirname(cp), { recursive: true });
-    fs5.writeFileSync(cp, JSON.stringify(idx), "utf8");
+    fs6.mkdirSync(path6.dirname(cp), { recursive: true });
+    fs6.writeFileSync(cp, JSON.stringify(idx), "utf8");
   } catch {}
   return idx;
 }
@@ -990,7 +1130,7 @@ function loadSqlite() {
 }
 function dbPath(bookDir) {
   const h = crypto2.createHash("sha1").update(String(bookDir)).digest("hex").slice(0, 16);
-  return path6.join(os2.tmpdir(), "oc-memoir-idx", h + ".db");
+  return path7.join(os2.tmpdir(), "oc-memoir-idx", h + ".db");
 }
 function openDb(bookDir) {
   const s = loadSqlite();
@@ -998,7 +1138,7 @@ function openDb(bookDir) {
     return null;
   const file = dbPath(bookDir);
   try {
-    fs6.mkdirSync(path6.dirname(file), { recursive: true });
+    fs7.mkdirSync(path7.dirname(file), { recursive: true });
     const db = new s.DatabaseSync(file);
     db.exec("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);");
     let v = null;
@@ -1039,22 +1179,22 @@ function quickFingerprint(bookDir) {
   let h = 0;
   const bump = (p) => {
     try {
-      const st = fs6.statSync(p);
+      const st = fs7.statSync(p);
       h = (h * 31 + Math.round(st.mtimeMs) + st.size) % 1000000000000000;
     } catch {}
   };
   const bumpLatestMd = (dir) => {
     try {
-      const items = fs6.readdirSync(dir, { withFileTypes: true });
+      const items = fs7.readdirSync(dir, { withFileTypes: true });
       const mdFiles = items.filter((it) => it.isFile() && it.name.endsWith(".md"));
       if (mdFiles.length === 0)
         return;
       let latest = null;
       let latestMtime = 0;
       for (const it of mdFiles.slice(0, 20)) {
-        const fp = path6.join(dir, it.name);
+        const fp = path7.join(dir, it.name);
         try {
-          const st = fs6.statSync(fp);
+          const st = fs7.statSync(fp);
           if (st.mtimeMs > latestMtime) {
             latestMtime = st.mtimeMs;
             latest = fp;
@@ -1068,13 +1208,13 @@ function quickFingerprint(bookDir) {
   bump(bookDir);
   let items = [];
   try {
-    items = fs6.readdirSync(bookDir, { withFileTypes: true });
+    items = fs7.readdirSync(bookDir, { withFileTypes: true });
   } catch {
     return h;
   }
   for (const it of items) {
     if (it.isDirectory()) {
-      const subdir = path6.join(bookDir, it.name);
+      const subdir = path7.join(bookDir, it.name);
       bump(subdir);
       bumpLatestMd(subdir);
     }
@@ -1122,7 +1262,7 @@ function sync(db, bookDir, sources, manifest) {
         continue;
       let text;
       try {
-        text = fs6.readFileSync(src.abs, "utf8");
+        text = fs7.readFileSync(src.abs, "utf8");
       } catch {
         continue;
       }
@@ -1149,7 +1289,7 @@ function sync(db, bookDir, sources, manifest) {
   return changed.length;
 }
 function ensure(bookDir, { force = false } = {}) {
-  if (!bookDir || !fs6.existsSync(bookDir))
+  if (!bookDir || !fs7.existsSync(bookDir))
     return null;
   const fp = quickFingerprint(bookDir);
   const c = ensureCache.get(bookDir);
@@ -1396,12 +1536,12 @@ var TIER_DIR = {
   pitfall: "ref"
 };
 var TELEMETRY = [
-  /mtime/i,
-  /pid\b/i,
-  /exit\s*code/i,
-  /\bhash\b/i,
-  /通过率/,
-  /耗时\s*\d+\s*ms/i,
+  /\bmtime\s*[:=]?\s*\d{5,}/i,
+  /\bpid\s*[:=#]?\s*\d{2,}\b/i,
+  /exit\s*code\s*[:=]?\s*[-+]?\d+\b/i,
+  /\bhash\s*[:=#]\s*[0-9a-f]{7,}\b/i,
+  /通过率\s*[:：]?\s*\d+(\.\d+)?\s*%?/,
+  /耗时\s*[:：]?\s*\d+(\.\d+)?\s*(ms|毫秒|秒|s)(?![a-z])/i,
   /\bpass(ed)?\s*\d+\s*\/\s*\d+/i
 ];
 function today(d = new Date) {
@@ -1430,20 +1570,20 @@ function similarity(a, b) {
   return inter / (A.size + B.size - inter);
 }
 function ensureDir(p) {
-  fs7.mkdirSync(p, { recursive: true });
+  fs8.mkdirSync(p, { recursive: true });
 }
 function appendOnce(file, block, marker) {
-  ensureDir(path7.dirname(file));
+  ensureDir(path8.dirname(file));
   let prev = "";
   try {
-    prev = fs7.readFileSync(file, "utf8");
+    prev = fs8.readFileSync(file, "utf8");
   } catch {}
   if (marker && prev.includes(marker))
     return { file, skipped: "duplicate-marker" };
   const body = (prev ? prev.endsWith(`
 `) ? prev : prev + `
 ` : "") + block;
-  fs7.writeFileSync(file, body, "utf8");
+  atomicWriteFileSync(file, body);
   return { file, skipped: "" };
 }
 function headingsIn(dir) {
@@ -1453,20 +1593,20 @@ function headingsIn(dir) {
       return;
     let items = [];
     try {
-      items = fs7.readdirSync(d, { withFileTypes: true });
+      items = fs8.readdirSync(d, { withFileTypes: true });
     } catch {
       return;
     }
     for (const it of items) {
       if (it.name.startsWith("."))
         continue;
-      const p = path7.join(d, it.name);
+      const p = path8.join(d, it.name);
       if (it.isDirectory())
         walk(p, depth + 1);
       else if (it.name.toLowerCase().endsWith(".md")) {
         let text = "";
         try {
-          text = fs7.readFileSync(p, "utf8");
+          text = fs8.readFileSync(p, "utf8");
         } catch {
           continue;
         }
@@ -1487,14 +1627,14 @@ function headingsIn(dir) {
 function writeIndexFile(file, out) {
   const text = String(out).replace(/\s+$/, `
 `);
-  fs7.writeFileSync(file, text, "utf8");
+  atomicWriteFileSync(file, text);
   return indexHealth(text);
 }
 function touchIndex(bookDir, line) {
-  const file = path7.join(bookDir, "MEMORY.md");
+  const file = path8.join(bookDir, "MEMORY.md");
   let text = "";
   try {
-    text = fs7.readFileSync(file, "utf8");
+    text = fs8.readFileSync(file, "utf8");
   } catch {
     text = `# MEMORY · 工作记忆索引
 
@@ -1548,7 +1688,7 @@ function fmValue(lines, key) {
 function upsertModified(file, iso) {
   let text = "";
   try {
-    text = fs7.readFileSync(file, "utf8");
+    text = fs8.readFileSync(file, "utf8");
   } catch {
     return "";
   }
@@ -1556,20 +1696,20 @@ function upsertModified(file, iso) {
   if (fm) {
     const lines = fm[1].split(/\r?\n/);
     setFmField(lines, "modified", iso);
-    fs7.writeFileSync(file, `---
+    atomicWriteFileSync(file, `---
 ${lines.join(`
 `)}
 ---
-` + text.slice(fm[0].length), "utf8");
+` + text.slice(fm[0].length));
     return iso;
   }
-  fs7.writeFileSync(file, `---
+  atomicWriteFileSync(file, `---
 modified: ${iso}
 ---
-` + text, "utf8");
+` + text);
   return iso;
 }
-function markSuperseded(bookDir, ref, newRel, stamp = today()) {
+function markSupersededImpl(bookDir, ref, newRel, stamp = today()) {
   if (!ref)
     return { ok: false, reason: "no-ref" };
   const file = resolveEntryFile(bookDir, ref);
@@ -1577,7 +1717,7 @@ function markSuperseded(bookDir, ref, newRel, stamp = today()) {
     return { ok: false, reason: "not-found" };
   let text;
   try {
-    text = fs7.readFileSync(file, "utf8");
+    text = fs8.readFileSync(file, "utf8");
   } catch {
     return { ok: false, reason: "unreadable" };
   }
@@ -1589,7 +1729,7 @@ function markSuperseded(bookDir, ref, newRel, stamp = today()) {
     validFrom = fmValue(lines, "updated");
   if (!validFrom) {
     try {
-      validFrom = today(fs7.statSync(file).mtime);
+      validFrom = today(fs8.statSync(file).mtime);
     } catch {
       validFrom = stamp;
     }
@@ -1607,28 +1747,28 @@ ${lines.join(`
 `)}
 ---
 `;
-  fs7.writeFileSync(file, head + marker + rest, "utf8");
+  atomicWriteFileSync(file, head + marker + rest);
   return { ok: true, file, already: hadMarker, validFrom, invalidatedAt: stamp };
 }
 function resolveEntryFile(bookDir, ref) {
   const s = String(ref || "").trim();
   if (!s)
     return "";
-  const direct = path7.isAbsolute(s) ? s : path7.join(bookDir, s);
+  const direct = path8.isAbsolute(s) ? s : path8.join(bookDir, s);
   try {
-    if (fs7.statSync(direct).isFile())
+    if (fs8.statSync(direct).isFile())
       return direct;
   } catch {}
   for (const f of walkMarkdown(bookDir)) {
-    const rel = path7.relative(bookDir, f).replace(/\\/g, "/");
-    const base = path7.basename(f, ".md");
+    const rel = path8.relative(bookDir, f).replace(/\\/g, "/");
+    const base = path8.basename(f, ".md");
     const key = s.replace(/\\/g, "/").replace(/\.md$/i, "");
     if (rel === key || base === key || base.startsWith(key) || rel.includes(key))
       return f;
   }
   return "";
 }
-function write({ bookDir, tier, title, text, tags, aliases, supersedes }) {
+function writeImpl({ bookDir, tier, title, text, tags, aliases, supersedes }) {
   if (!bookDir)
     return { ok: false, reason: "no-book" };
   if (!TIERS.includes(tier))
@@ -1647,7 +1787,7 @@ function write({ bookDir, tier, title, text, tags, aliases, supersedes }) {
       hint: "遥测快照（mtime/哈希/PID/通过率/耗时）三个月后没人查，不记。要记就记结论。"
     };
   }
-  const ref = path7.join(bookDir, TIER_DIR[tier]);
+  const ref = path8.join(bookDir, TIER_DIR[tier]);
   ensureDir(ref);
   if (title) {
     const sig = String(title).trim();
@@ -1676,15 +1816,15 @@ function write({ bookDir, tier, title, text, tags, aliases, supersedes }) {
 `);
   let result;
   if (tier === "note") {
-    result = appendOnce(path7.join(ref, `${stamp}.md`), `
+    result = appendOnce(path8.join(ref, `${stamp}.md`), `
 - ${stamp} ${body}${tags && tags.length ? "　`#" + tags.join("` `#") + "`" : ""}
 `, body.slice(0, 24));
   } else if (tier === "preference") {
-    result = appendOnce(path7.join(ref, "preferences.md"), `
+    result = appendOnce(path8.join(ref, "preferences.md"), `
 - ${body}${tagLine ? "　" + tagLine : ""}
 `, body.slice(0, 24));
   } else if (tier === "project") {
-    const file = path7.join(ref, `${slug}.md`);
+    const file = path8.join(ref, `${slug}.md`);
     result = appendOnce(file, `
 ## ${stamp} ${title || ""}
 
@@ -1694,19 +1834,42 @@ function write({ bookDir, tier, title, text, tags, aliases, supersedes }) {
     if (!result.skipped)
       upsertModified(file, iso);
   } else if (tier === "decision") {
-    const n = String(fs7.readdirSync(ref).filter((f) => f.startsWith(stamp.replace(/-/g, ""))).length + 1).padStart(2, "0");
-    const id = `${stamp.replace(/-/g, "")}-${n}`;
-    const file = path7.join(ref, `${id}-${slug}.md`);
+    const dayPrefix = stamp.replace(/-/g, "") + "-";
+    const seqRe = /^(\d{8})-(\d+)-/;
+    let maxSeq = 0;
+    for (const f of fs8.readdirSync(ref)) {
+      const m = f.match(seqRe);
+      if (m && m[1] + "-" === dayPrefix)
+        maxSeq = Math.max(maxSeq, Number(m[2]) || 0);
+    }
+    let seq = maxSeq + 1;
+    let id = "", file = "";
+    do {
+      id = dayPrefix + String(seq++).padStart(2, "0");
+      file = path8.join(ref, `${id}-${slug}.md`);
+    } while (fs8.existsSync(file));
     result = appendOnce(file, `${fm}
 # ${id} ${title || slug}
 
 ${body}
 `, `# ${id} `);
   } else {
-    const n = String(fs7.readdirSync(ref).filter((f) => /^\d+-/.test(f)).length + 1).padStart(2, "0");
     const base = tags && tags[0] || "PIT";
-    const id = `${base.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6) || "PIT"}-${stamp.replace(/-/g, "").slice(2)}${n}`;
-    const file = path7.join(ref, `${id}.md`);
+    const tagPart = base.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6) || "PIT";
+    const yy = stamp.replace(/-/g, "").slice(2);
+    const tailRe = new RegExp("-" + yy + "(\\d{2,})\\.md$", "i");
+    let maxSeq = 0;
+    for (const f of fs8.readdirSync(ref)) {
+      const m = f.match(tailRe);
+      if (m)
+        maxSeq = Math.max(maxSeq, Number(m[1]) || 0);
+    }
+    let seq = maxSeq + 1;
+    let id = "", file = "";
+    do {
+      id = `${tagPart}-${yy}${String(seq++).padStart(2, "0")}`;
+      file = path8.join(ref, `${id}.md`);
+    } while (fs8.existsSync(file));
     result = appendOnce(file, `${fm}
 ### ${id} ${title || slug}
 
@@ -1716,7 +1879,7 @@ ${body.replace(/\n/g, `
     if (!result.skipped) {
       const index = touchIndex(bookDir, `${stamp} \`${id}\` ${title || slug}`);
       const rule = appendAutoRule(bookDir, { id, title: title || "", tags: tags || [], body });
-      const sup = supersedes ? markSuperseded(bookDir, supersedes, path7.relative(bookDir, file).replace(/\\/g, "/"), stamp) : null;
+      const sup = supersedes ? markSuperseded(bookDir, supersedes, path8.relative(bookDir, file).replace(/\\/g, "/"), stamp) : null;
       try {
         invalidate(bookDir);
       } catch {}
@@ -1727,11 +1890,17 @@ ${body.replace(/\n/g, `
   if (result.skipped)
     return { ok: false, reason: result.skipped, file: result.file };
   const index = touchIndex(bookDir, `${stamp} ${tier} · ${(title || body).slice(0, 40)}`);
-  const sup = supersedes ? markSuperseded(bookDir, supersedes, path7.relative(bookDir, result.file).replace(/\\/g, "/"), stamp) : null;
+  const sup = supersedes ? markSuperseded(bookDir, supersedes, path8.relative(bookDir, result.file).replace(/\\/g, "/"), stamp) : null;
   try {
     invalidate(bookDir);
   } catch {}
   return { ...result, ok: true, superseded: sup, index };
+}
+function markSuperseded(bookDir, ref, newRel, stamp = today()) {
+  return withBookLock(bookDir, () => markSupersededImpl(bookDir, ref, newRel, stamp));
+}
+function write(args = {}) {
+  return withBookLock(args?.bookDir, () => writeImpl(args));
 }
 function scaffold(bookDir) {
   const made = [];
@@ -1746,7 +1915,7 @@ function scaffold(bookDir) {
     "ref"
   ];
   for (const d of dirs) {
-    const p = path7.join(bookDir, d);
+    const p = path8.join(bookDir, d);
     ensureDir(p);
     made.push(p);
   }
@@ -1754,12 +1923,12 @@ function scaffold(bookDir) {
 }
 
 // lib/search.js
-import fs13 from "node:fs";
-import path13 from "node:path";
+import fs14 from "node:fs";
+import path14 from "node:path";
 
 // lib/links.js
-import fs8 from "node:fs";
-import path8 from "node:path";
+import fs9 from "node:fs";
+import path9 from "node:path";
 var RARE_TAG_MAX = 12;
 var RARE_TOKEN_DF = 6;
 function docToks(d) {
@@ -1770,7 +1939,7 @@ function docToks(d) {
   return [];
 }
 function basename(rel) {
-  return path8.basename(rel, ".md");
+  return path9.basename(rel, ".md");
 }
 function dirOf(rel) {
   const i = rel.lastIndexOf("/");
@@ -1787,7 +1956,7 @@ function resolveLink(fromRel, target, relSet, byBase) {
     return "";
   const cand = [];
   const raw = t.replace(/^\[\[|\]\]$/g, "").split("|")[0].split("#")[0].trim();
-  const relJoin = path8.posix.normalize(path8.posix.join(dirOf(fromRel), raw)).replace(/\\/g, "/");
+  const relJoin = path9.posix.normalize(path9.posix.join(dirOf(fromRel), raw)).replace(/\\/g, "/");
   cand.push(relJoin, relJoin + ".md", raw, raw + ".md");
   for (const c of cand) {
     const norm = c.replace(/\\/g, "/").replace(/^\/+/, "");
@@ -1832,7 +2001,7 @@ function buildLinkContext(bookDir, { cards = [], docs = [] } = {}) {
       continue;
     let text = "";
     try {
-      text = fs8.readFileSync(path8.join(bookDir, d.rel), "utf8");
+      text = fs9.readFileSync(path9.join(bookDir, d.rel), "utf8");
     } catch {
       continue;
     }
@@ -1859,7 +2028,7 @@ function buildLinkContext(bookDir, { cards = [], docs = [] } = {}) {
   for (const c of cards) {
     let text = "";
     try {
-      text = fs8.readFileSync(path8.join(bookDir, c.rel), "utf8");
+      text = fs9.readFileSync(path9.join(bookDir, c.rel), "utf8");
     } catch {
       continue;
     }
@@ -1974,8 +2143,8 @@ function connectedPages(seedRels, ctx, { max = 2 } = {}) {
 }
 
 // lib/synonyms.js
-import fs9 from "node:fs";
-import path9 from "node:path";
+import fs10 from "node:fs";
+import path10 from "node:path";
 var SYNONYMS_FILE = "synonyms.json";
 var BUILTIN_GROUPS = [
   ["问题", "bug", "故障", "异常"],
@@ -2017,7 +2186,7 @@ function buildMap(groups) {
 function readCustom(file) {
   let raw;
   try {
-    raw = fs9.readFileSync(file, "utf8");
+    raw = fs10.readFileSync(file, "utf8");
   } catch {
     return { exists: false };
   }
@@ -2040,11 +2209,11 @@ function readCustom(file) {
   }
 }
 function loadSynonyms(bookDir) {
-  const file = bookDir ? path9.join(bookDir, SYNONYMS_FILE) : "";
+  const file = bookDir ? path10.join(bookDir, SYNONYMS_FILE) : "";
   let sig = "none";
   if (file) {
     try {
-      const st = fs9.statSync(file);
+      const st = fs10.statSync(file);
       sig = `${Math.round(st.mtimeMs)}:${st.size}`;
     } catch {
       sig = "none";
@@ -2099,8 +2268,8 @@ var SYNONYMS_TEMPLATE = `{
 `;
 
 // lib/pinyin.js
-import fs10 from "node:fs";
-import path10 from "node:path";
+import fs11 from "node:fs";
+import path11 from "node:path";
 var PINYIN_FILE = "pinyin.tsv";
 var PY_WEIGHT2 = (() => {
   const v = Number(process.env.OC_MEMORY_PY_WEIGHT);
@@ -2133,11 +2302,11 @@ function alwaysHomophones() {
 }
 var cache2 = new Map;
 function loadPinyin(bookDir) {
-  const file = bookDir ? path10.join(bookDir, PINYIN_FILE) : "";
+  const file = bookDir ? path11.join(bookDir, PINYIN_FILE) : "";
   let sig = "none";
   if (file) {
     try {
-      const st = fs10.statSync(file);
+      const st = fs11.statSync(file);
       sig = `${Math.round(st.mtimeMs)}:${st.size}`;
     } catch {
       sig = "none";
@@ -2151,7 +2320,7 @@ function loadPinyin(bookDir) {
   let error = "";
   if (sig !== "none") {
     try {
-      const raw = fs10.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+      const raw = fs11.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
       for (const line of raw.split(/\r?\n/)) {
         if (!line || line.startsWith("#"))
           continue;
@@ -2194,7 +2363,7 @@ var famCache = new Map;
 var warned = new Set;
 function corpusSig(bookDir) {
   try {
-    const st = fs10.statSync(dbPath(bookDir));
+    const st = fs11.statSync(dbPath(bookDir));
     return `${Math.round(st.mtimeMs)}:${st.size}`;
   } catch {
     return "none";
@@ -2240,7 +2409,7 @@ class LazyFam {
 }
 function readFamSidecar(bookDir, sig) {
   try {
-    const raw = fs10.readFileSync(famSidecar(bookDir), "utf8");
+    const raw = fs11.readFileSync(famSidecar(bookDir), "utf8");
     const m = FAM_HEAD.exec(raw);
     if (!m)
       return null;
@@ -2263,10 +2432,10 @@ function writeFamSidecar(bookDir, sig, st) {
       lines.push(`${k}	${list.map((e) => `${e.tok}:${e.df}`).join(",")}`);
     const file = famSidecar(bookDir);
     const tmp = `${file}.${process.pid}.tmp`;
-    fs10.writeFileSync(tmp, lines.join(`
+    fs11.writeFileSync(tmp, lines.join(`
 `) + `
 `);
-    fs10.renameSync(tmp, file);
+    fs11.renameSync(tmp, file);
   } catch {}
 }
 function buildHomophoneIndex(bookDir, piny) {
@@ -2417,9 +2586,9 @@ function expandHomophones(rawTokens, bookDir, query) {
 import crypto3 from "node:crypto";
 
 // lib/llm.js
-import fs11 from "node:fs";
+import fs12 from "node:fs";
 import os3 from "node:os";
-import path11 from "node:path";
+import path12 from "node:path";
 var DEFAULT_BASE = "http://127.0.0.1:3001/v1";
 var DEFAULT_MODEL = "example-model";
 var DEFAULT_PROVIDER = "example-provider";
@@ -2450,9 +2619,9 @@ function normBase(b) {
 function readLlmFile(bookDir) {
   if (!bookDir)
     return {};
-  const file = path11.join(bookDir, ".llm.json");
+  const file = path12.join(bookDir, ".llm.json");
   try {
-    const j = JSON.parse(fs11.readFileSync(file, "utf8"));
+    const j = JSON.parse(fs12.readFileSync(file, "utf8"));
     if (j && typeof j === "object")
       return j;
   } catch {}
@@ -2464,17 +2633,17 @@ function homeDir() {
 function authFileCandidates() {
   const explicit = String(process.env.OC_MEMORY_AUTH_FILE || "").trim();
   if (explicit)
-    return [path11.resolve(explicit)];
+    return [path12.resolve(explicit)];
   const home = homeDir();
   return [
-    path11.join(home, ".config", "opencode", "auth.json"),
-    path11.join(home, ".local", "share", "opencode", "auth.json")
+    path12.join(home, ".config", "opencode", "auth.json"),
+    path12.join(home, ".local", "share", "opencode", "auth.json")
   ];
 }
 function keyFromAuth(file, provider) {
   let j;
   try {
-    j = JSON.parse(fs11.readFileSync(file, "utf8"));
+    j = JSON.parse(fs12.readFileSync(file, "utf8"));
   } catch {
     return "";
   }
@@ -2555,9 +2724,9 @@ function debugLog(line) {
   if (String(process.env.OC_MEMORY_DEBUG || "") !== "1")
     return;
   try {
-    const dir = path11.join(os3.tmpdir(), "oc-memoir");
-    fs11.mkdirSync(dir, { recursive: true });
-    fs11.appendFileSync(path11.join(dir, "llm.log"), `${new Date().toISOString()} ${line}
+    const dir = path12.join(os3.tmpdir(), "oc-memoir");
+    fs12.mkdirSync(dir, { recursive: true });
+    fs12.appendFileSync(path12.join(dir, "llm.log"), `${new Date().toISOString()} ${line}
 `, "utf8");
   } catch {}
 }
@@ -2890,9 +3059,9 @@ async function expandQuery(query, opts = {}) {
 }
 
 // lib/enrich.js
-import fs12 from "node:fs";
+import fs13 from "node:fs";
 import os4 from "node:os";
-import path12 from "node:path";
+import path13 from "node:path";
 import crypto4 from "node:crypto";
 var VER = 1;
 function localBase() {
@@ -2900,7 +3069,7 @@ function localBase() {
   if (env)
     return env;
   try {
-    return path12.join(os4.homedir(), "AppData", "Local");
+    return path13.join(os4.homedir(), "AppData", "Local");
   } catch {
     return os4.tmpdir();
   }
@@ -2908,14 +3077,14 @@ function localBase() {
 function enrichFile(bookDir) {
   const override = String(process.env.OC_MEMORY_ENRICH_FILE || "").trim();
   if (override)
-    return path12.resolve(override);
-  const abs = path12.resolve(String(bookDir || ""));
+    return path13.resolve(override);
+  const abs = path13.resolve(String(bookDir || ""));
   const hash = crypto4.createHash("sha1").update(abs).digest("hex").slice(0, 16);
-  return path12.join(localBase(), "oc-memoir", "enrich", `${hash}.json`);
+  return path13.join(localBase(), "oc-memoir", "enrich", `${hash}.json`);
 }
 function statSig(file) {
   try {
-    const st = fs12.statSync(file);
+    const st = fs13.statSync(file);
     return `${Math.round(st.mtimeMs)}:${st.size}`;
   } catch {
     return "none";
@@ -2928,7 +3097,7 @@ function readSidecar(bookDir) {
     return { path: file, exists: false, sig, data: null, reason: "missing" };
   let raw;
   try {
-    raw = fs12.readFileSync(file, "utf8");
+    raw = fs13.readFileSync(file, "utf8");
   } catch {
     return { path: file, exists: true, sig, data: null, reason: "unreadable" };
   }
@@ -2969,7 +3138,7 @@ function indexOf(data) {
   return idx;
 }
 function loadCached(bookDir) {
-  const key = path12.resolve(String(bookDir || ""));
+  const key = path13.resolve(String(bookDir || ""));
   const sc = readSidecar(key);
   const sig = sc.sig;
   const hit = cache4.get(key);
@@ -3044,15 +3213,15 @@ function cachedReadFile(abs) {
   const cached = docCache.get(abs);
   if (cached && now - cached.at < DOC_CACHE_TTL) {
     try {
-      if (fs13.statSync(abs).mtimeMs === cached.mtime)
+      if (fs14.statSync(abs).mtimeMs === cached.mtime)
         return cached.text;
     } catch {
       docCache.delete(abs);
     }
   }
   try {
-    const st = fs13.statSync(abs);
-    const text = fs13.readFileSync(abs, "utf8");
+    const st = fs14.statSync(abs);
+    const text = fs14.readFileSync(abs, "utf8");
     docCache.set(abs, { text, at: now, mtime: st.mtimeMs });
     if (docCache.size > DOC_CACHE_MAX) {
       const oldest = [...docCache.entries()].sort((a, b) => a[1].at - b[1].at)[0];
@@ -3067,14 +3236,14 @@ function cachedReadFile(abs) {
 var headCache = new Map;
 function headValidFrom(abs) {
   try {
-    const st = fs13.statSync(abs);
+    const st = fs14.statSync(abs);
     const hit = headCache.get(abs);
     if (hit && hit.mtimeMs === st.mtimeMs)
       return hit.vf;
-    const fd = fs13.openSync(abs, "r");
+    const fd = fs14.openSync(abs, "r");
     const buf = Buffer.alloc(1024);
-    const n = fs13.readSync(fd, buf, 0, 1024, 0);
-    fs13.closeSync(fd);
+    const n = fs14.readSync(fd, buf, 0, 1024, 0);
+    fs14.closeSync(fd);
     const head = buf.toString("utf8", 0, n);
     let vf = "";
     const b = head.match(/^---\r?\n([\s\S]*?)\r?\n---/);
@@ -3415,7 +3584,7 @@ function runPass(bookDir, tokens, rawTokens, opts = {}) {
   const top = ordered.slice(0, take);
   const hitCount = hits.length;
   const enrich = (hit) => {
-    const text = cachedReadFile(hit.abs || path13.join(bookDir, hit.file));
+    const text = cachedReadFile(hit.abs || path14.join(bookDir, hit.file));
     if (!text)
       return;
     const lower = text.toLowerCase();
@@ -3867,17 +4036,17 @@ function buildExplain(tokens, df, weightOf, docs, top, enoughTokens, strict) {
 }
 
 // lib/lessons.js
-import fs14 from "node:fs";
-import path14 from "node:path";
+import fs15 from "node:fs";
+import path15 from "node:path";
 var STATE_DIR = ".state";
 var STATE_FILE = "lessons.json";
 var SKILLS_DIR = "50-weekly/skills";
 function lessonsPath(bookDir) {
-  return path14.join(bookDir, STATE_DIR, STATE_FILE);
+  return path15.join(bookDir, STATE_DIR, STATE_FILE);
 }
 function loadLessons(bookDir) {
   try {
-    const raw = JSON.parse(fs14.readFileSync(lessonsPath(bookDir), "utf8"));
+    const raw = JSON.parse(fs15.readFileSync(lessonsPath(bookDir), "utf8"));
     if (raw && typeof raw === "object" && raw.lessons)
       return raw;
   } catch {}
@@ -3886,8 +4055,8 @@ function loadLessons(bookDir) {
 function saveLessons(bookDir, data) {
   const file = lessonsPath(bookDir);
   try {
-    fs14.mkdirSync(path14.dirname(file), { recursive: true });
-    fs14.writeFileSync(file, JSON.stringify(data, null, 2) + `
+    fs15.mkdirSync(path15.dirname(file), { recursive: true });
+    fs15.writeFileSync(file, JSON.stringify(data, null, 2) + `
 `, "utf8");
     return true;
   } catch {
@@ -3920,9 +4089,9 @@ function record(bookDir, ids, kind = "searched", { date = todayStr() } = {}) {
   return { recorded: clean.length, file: lessonsPath(bookDir) };
 }
 function findSourceFile(bookDir, id) {
-  const direct = path14.join(bookDir, "ref", id + ".md");
+  const direct = path15.join(bookDir, "ref", id + ".md");
   try {
-    if (fs14.statSync(direct).isFile())
+    if (fs15.statSync(direct).isFile())
       return direct;
   } catch {}
   const walk = (dir, depth = 0) => {
@@ -3930,20 +4099,20 @@ function findSourceFile(bookDir, id) {
       return "";
     let items = [];
     try {
-      items = fs14.readdirSync(dir, { withFileTypes: true });
+      items = fs15.readdirSync(dir, { withFileTypes: true });
     } catch {
       return "";
     }
     for (const it of items) {
       if (it.name.startsWith("."))
         continue;
-      const p = path14.join(dir, it.name);
+      const p = path15.join(dir, it.name);
       if (it.isDirectory()) {
         const r = walk(p, depth + 1);
         if (r)
           return r;
       } else if (it.name.toLowerCase().endsWith(".md")) {
-        if (path14.basename(it.name, ".md") === id)
+        if (path15.basename(it.name, ".md") === id)
           return p;
       }
     }
@@ -4008,8 +4177,8 @@ function extractBody(raw) {
 function promote(bookDir, id, { date = todayStr(), title = "", howto = "" } = {}) {
   if (!bookDir || !id)
     return { ok: false, reason: "bad-input" };
-  const file = path14.join(bookDir, SKILLS_DIR, `${slugify2(id)}.md`);
-  if (fs14.existsSync(file)) {
+  const file = path15.join(bookDir, SKILLS_DIR, `${slugify2(id)}.md`);
+  if (fs15.existsSync(file)) {
     markPromoted(bookDir, id);
     return { ok: false, reason: "exists", file };
   }
@@ -4020,7 +4189,7 @@ function promote(bookDir, id, { date = todayStr(), title = "", howto = "" } = {}
   let srcAliases = [];
   if (src) {
     try {
-      const t = fs14.readFileSync(src, "utf8");
+      const t = fs15.readFileSync(src, "utf8");
       const h = t.match(/^#+\s+(.+)$/m);
       if (!srcTitle && h)
         srcTitle = h[1].replace(/^[A-Za-z0-9][A-Za-z0-9_.]*-\d+\s*/, "").trim();
@@ -4061,8 +4230,8 @@ function promote(bookDir, id, { date = todayStr(), title = "", howto = "" } = {}
   ].filter(Boolean).join(`
 `);
   try {
-    fs14.mkdirSync(path14.dirname(file), { recursive: true });
-    fs14.writeFileSync(file, md.replace(/\n{3,}/g, `
+    fs15.mkdirSync(path15.dirname(file), { recursive: true });
+    fs15.writeFileSync(file, md.replace(/\n{3,}/g, `
 
 `), "utf8");
   } catch (e) {
@@ -4134,7 +4303,9 @@ function looksLikeToolResidue(value) {
 }
 function fmtWrite(r, tier) {
   if (r.ok) {
-    const rel = r.file ? path15.relative(process.cwd(), r.file) : "";
+    let rel = r.file ? path16.relative(process.cwd(), r.file) : "";
+    if (rel === ".." || rel.startsWith(".." + path16.sep) || path16.isAbsolute(rel))
+      rel = r.file;
     let extra = "";
     if (r.rule && r.rule.added)
       extra = `；已加入自动召回：${r.rule.tokens.join(", ")}`;
@@ -4149,7 +4320,7 @@ function fmtWrite(r, tier) {
   }
   const hints = {
     "bad-tier": "tier 必须是：" + TIERS.join(" / "),
-    telemetry: "遥测数据不记（mtime/哈希/PID/通过率/耗时）。要记就记结论。",
+    telemetry: "遥测数值快照不记（如耗时 123ms、通过率 98%、exit code 0）。要记就记结论与理由；若写的是工程结论或踩坑，请直接写判断本身，不要按「指标: 数值」格式罗列。",
     duplicate: "已有高度相似条目，先 memory_search 看看，能补充就别新写。",
     "decision-needs-body": "决策必须写清「为什么这么定」，至少一句理由。",
     empty: "正文为空。",
@@ -4183,7 +4354,7 @@ function buildTools({ getBookDir, log, getStrict }) {
       required: ["tier", "text"],
       additionalProperties: false
     },
-    execute: async (input) => {
+    execute: async (input, exec) => {
       if (looksLikeToolResidue(input.text) || looksLikeToolResidue(input.title)) {
         const bad = {
           ok: false,
@@ -4193,7 +4364,7 @@ function buildTools({ getBookDir, log, getStrict }) {
         log("tool:memory_write rejected reason=tool-residue");
         return { content: fmtWrite(bad, input.tier) };
       }
-      const bookDir = getBookDir();
+      const bookDir = getBookDir(exec);
       const r = write({
         bookDir,
         tier: input.tier,
@@ -4232,8 +4403,8 @@ function buildTools({ getBookDir, log, getStrict }) {
       required: ["query"],
       additionalProperties: false
     },
-    execute: async (input) => {
-      const bookDir = getBookDir();
+    execute: async (input, exec) => {
+      const bookDir = getBookDir(exec);
       if (!bookDir)
         return { content: "没有配置记忆册目录（bookDir）。" };
       let linkCtx = null;
@@ -4257,7 +4428,7 @@ function buildTools({ getBookDir, log, getStrict }) {
       log(`tool:memory_search q=${String(input.query).slice(0, 40)} hits=${hits.length} conn=${connected.length} conf=${meta.confidence} cov=${meta.coverage}${meta.asOf ? " asOf=" + meta.asOf : ""}`);
       const lessonTiers = new Set(["pitfall", "decision"]);
       let drafted = [];
-      const ids = hits.filter((h) => lessonTiers.has(h.tier)).map((h) => path15.basename(h.file, ".md")).filter((id) => id && id !== "MEMORY" && !/^\d{4}-\d{2}-\d{2}$/.test(id));
+      const ids = hits.filter((h) => lessonTiers.has(h.tier)).map((h) => path16.basename(h.file, ".md")).filter((id) => id && id !== "MEMORY" && !/^\d{4}-\d{2}-\d{2}$/.test(id));
       if (ids.length) {
         try {
           record(bookDir, ids, "searched");
@@ -4311,7 +4482,7 @@ function buildTools({ getBookDir, log, getStrict }) {
 `));
       }
       if (drafted.length) {
-        const files = drafted.map((d) => path15.relative(bookDir, d.file).replace(/\\/g, "/"));
+        const files = drafted.map((d) => path16.relative(bookDir, d.file).replace(/\\/g, "/"));
         parts.push(`已草拟技能页 ${drafted.length} 条（draft，${files.join("、")}），确认可用后去掉 status: draft`);
       }
       return { content: parts.join(`
@@ -4323,13 +4494,13 @@ function buildTools({ getBookDir, log, getStrict }) {
     description: "查看记忆册现状：各分档条目数、今日是否已记、索引里的最近 5 条。",
     options: { codemode: false },
     input: { type: "object", properties: {}, additionalProperties: false },
-    execute: async () => {
-      const bookDir = getBookDir();
+    execute: async (_input, exec) => {
+      const bookDir = getBookDir(exec);
       if (!bookDir)
         return { content: "没有配置记忆册目录（bookDir）。" };
       const count = (d) => {
         try {
-          return fs15.readdirSync(path15.join(bookDir, d)).filter((f) => f.endsWith(".md")).length;
+          return fs16.readdirSync(path16.join(bookDir, d)).filter((f) => f.endsWith(".md")).length;
         } catch {
           return 0;
         }
@@ -4337,10 +4508,10 @@ function buildTools({ getBookDir, log, getStrict }) {
       const parts = [
         `记忆册：${bookDir}`,
         `preference=${count("10-profile")} project=${count("20-projects")} decision=${count("30-decisions")} daily=${count("40-daily")} weekly=${count("50-weekly")} pitfall=${count("ref")}`,
-        `今天（${today()}）daily：${fs15.existsSync(path15.join(bookDir, "40-daily", today() + ".md")) ? "已有记录" : "还没有"}`
+        `今天（${today()}）daily：${fs16.existsSync(path16.join(bookDir, "40-daily", today() + ".md")) ? "已有记录" : "还没有"}`
       ];
       try {
-        const idx = fs15.readFileSync(path15.join(bookDir, "MEMORY.md"), "utf8");
+        const idx = fs16.readFileSync(path16.join(bookDir, "MEMORY.md"), "utf8");
         const recent = idx.split("## 最近 5 条")[1];
         if (recent)
           parts.push("最近：" + recent.split(/\r?\n/).filter((l) => l.trim().startsWith("-")).slice(0, 5).join(" ｜ "));
@@ -4380,6 +4551,8 @@ var MEMORY_MD = `# MEMORY · 工作记忆索引
 var PROTOCOL_MD = `# 记忆协议
 
 四句话版本：**分层存、只记结论、重复不写、常用靠索引。**
+
+> 本记忆册由 OpenCode 与 DSH（DeepSeek Harness）共用：默认在用户主目录的 \`~/memory\`，两边写入的记忆对彼此可见。
 
 ## 一、分档
 
@@ -4454,8 +4627,8 @@ var RULES_TEMPLATE = `{
 `;
 
 // lib/init.js
-import fs16 from "node:fs";
-import path16 from "node:path";
+import fs17 from "node:fs";
+import path17 from "node:path";
 var INIT_FILES = [
   ["MEMORY.md", MEMORY_MD],
   ["MEMORY-PROTOCOL.md", PROTOCOL_MD],
@@ -4467,13 +4640,13 @@ function initBook(dir, { force = false } = {}) {
   const skipped = [];
   if (!dir)
     return { ok: false, reason: "no-dir", bookDir: "", created, skipped };
-  const bookDir = path16.resolve(String(dir));
+  const bookDir = path17.resolve(String(dir));
   scaffold(bookDir);
   for (const [name, content] of INIT_FILES) {
-    const p = path16.join(bookDir, name);
+    const p = path17.join(bookDir, name);
     let nonEmpty = false;
     try {
-      nonEmpty = fs16.statSync(p).size > 0;
+      nonEmpty = fs17.statSync(p).size > 0;
     } catch {
       nonEmpty = false;
     }
@@ -4481,15 +4654,15 @@ function initBook(dir, { force = false } = {}) {
       skipped.push(name);
       continue;
     }
-    fs16.writeFileSync(p, content, "utf8");
+    fs17.writeFileSync(p, content, "utf8");
     created.push(name);
   }
   return { ok: true, bookDir, created, skipped };
 }
 
 // lib/commands.js
-import fs17 from "node:fs";
-import path17 from "node:path";
+import fs18 from "node:fs";
+import path18 from "node:path";
 import { spawnSync } from "node:child_process";
 var DEFAULT_TIMEOUT_MS = 60000;
 var MAX_OUTPUT_CHARS = 12000;
@@ -4504,14 +4677,14 @@ function expandHome(p) {
   if (s === "~")
     return home;
   if (s.startsWith("~/") || s.startsWith("~\\"))
-    return path17.join(home, s.slice(2));
+    return path18.join(home, s.slice(2));
   return s;
 }
 function isFile(p) {
   if (!p)
     return false;
   try {
-    return fs17.statSync(p).isFile();
+    return fs18.statSync(p).isFile();
   } catch {
     return false;
   }
@@ -4520,10 +4693,11 @@ function readHomePointer() {
   const home = process.env.USERPROFILE || process.env.HOME || "";
   if (!home)
     return "";
-  const file = path17.join(home, ".config", "opencode", "oc-memoir-home");
+  const cfgDir = process.env.OPENCODE_CONFIG_DIR ? expandHome(process.env.OPENCODE_CONFIG_DIR) : path18.join(home, ".config", "opencode");
+  const file = path18.join(cfgDir, "oc-memoir-home");
   let raw = "";
   try {
-    raw = fs17.readFileSync(file, "utf8");
+    raw = fs18.readFileSync(file, "utf8");
   } catch {
     return "";
   }
@@ -4554,15 +4728,15 @@ function resolveCliPath({ cliPath, pkgDir } = {}) {
   }
   const cands = [
     cliPath ? expandHome(String(cliPath)) : "",
-    homeBase ? path17.join(homeBase, "bin", "cli.js") : "",
-    pointer ? path17.join(pointer, "bin", "cli.js") : "",
-    home ? path17.join(home, ".config", "opencode", "oc-memoir", "bin", "cli.js") : "",
-    pkgDir ? path17.join(pkgDir, "bin", "cli.js") : "",
-    pkgDir ? path17.join(pkgDir, "..", "oc-memoir", "bin", "cli.js") : ""
+    homeBase ? path18.join(homeBase, "bin", "cli.js") : "",
+    pointer ? path18.join(pointer, "bin", "cli.js") : "",
+    home ? path18.join(home, ".config", "opencode", "oc-memoir", "bin", "cli.js") : "",
+    pkgDir ? path18.join(pkgDir, "bin", "cli.js") : "",
+    pkgDir ? path18.join(pkgDir, "..", "oc-memoir", "bin", "cli.js") : ""
   ];
   for (const c of cands) {
     if (c && isFile(c))
-      return path17.resolve(c);
+      return path18.resolve(c);
   }
   return "";
 }
@@ -4710,6 +4884,9 @@ async function registerCommands(ctx, options = {}) {
             let args;
             try {
               args = spec.args(promptText, sessionID);
+              if (bookDir && Array.isArray(args) && spec.name !== "mem-injected" && !args.includes("--book")) {
+                args = ["--book", bookDir, ...args];
+              }
             } catch (e) {
               args = null;
               log(`command ${spec.name}: args failed (${e && e.message || e})`);
@@ -4760,8 +4937,8 @@ ${r.text}`;
 }
 
 // lib/scope.js
-import fs18 from "node:fs";
-import path18 from "node:path";
+import fs19 from "node:fs";
+import path19 from "node:path";
 var MODES = ["auto", "off", "only"];
 function projectMemoryMode(options = {}, env = process.env) {
   const raw = options?.projectMemory ?? env?.OC_MEMORY_PROJECT_MEMORY ?? "auto";
@@ -4772,7 +4949,7 @@ function isDir(p) {
   if (!p)
     return false;
   try {
-    return fs18.statSync(p).isDirectory();
+    return fs19.statSync(p).isDirectory();
   } catch {
     return false;
   }
@@ -4780,7 +4957,7 @@ function isDir(p) {
 function resolveBookDir({ explicit = "", projectDir = "", homeBook = "", mode = "auto" } = {}) {
   if (explicit)
     return isDir(explicit) ? explicit : "";
-  const projectBook = projectDir ? path18.join(projectDir, ".opencode", "memory") : "";
+  const projectBook = projectDir ? path19.join(projectDir, ".opencode", "memory") : "";
   const m = MODES.includes(mode) ? mode : "auto";
   if (m === "only")
     return isDir(projectBook) ? projectBook : "";
@@ -4791,11 +4968,1165 @@ function resolveBookDir({ explicit = "", projectDir = "", homeBook = "", mode = 
   return isDir(homeBook) ? homeBook : "";
 }
 
-// index.js
+// lib/shared-memory.js
+import fs20 from "node:fs";
+import os5 from "node:os";
+import path20 from "node:path";
+function defaultHome() {
+  return process.env.USERPROFILE || process.env.HOME || os5.homedir() || "";
+}
+function expandHomeDir(value, home = defaultHome()) {
+  const input = String(value || "").trim();
+  if (!home)
+    return input;
+  if (input === "~")
+    return home;
+  if (input.startsWith("~/") || input.startsWith("~\\"))
+    return path20.join(home, input.slice(2));
+  return input;
+}
+function openCodeConfigDir(home = defaultHome()) {
+  const envDir = String(process.env.OPENCODE_CONFIG_DIR || "").trim();
+  if (envDir)
+    return path20.resolve(expandHomeDir(envDir, home));
+  const xdg = String(process.env.XDG_CONFIG_HOME || "").trim();
+  if (xdg)
+    return path20.resolve(expandHomeDir(xdg, home), "opencode");
+  return home ? path20.join(home, ".config", "opencode") : "";
+}
+function sharedMemoryDir(home = defaultHome()) {
+  const override = String(process.env.OC_MEMORY_SHARED_DIR || "").trim();
+  if (override)
+    return path20.resolve(expandHomeDir(override, home));
+  return home ? path20.resolve(home, "memory") : "";
+}
+function legacyOpenCodeMemoryDir(home = defaultHome()) {
+  const configDir = openCodeConfigDir(home);
+  return configDir ? path20.join(configDir, "memory") : "";
+}
+function dirStats(root) {
+  let files = 0;
+  let bytes = 0;
+  const walk = (dir) => {
+    for (const entry of fs20.readdirSync(dir, { withFileTypes: true })) {
+      const p = path20.join(dir, entry.name);
+      if (entry.isDirectory())
+        walk(p);
+      else if (entry.isFile()) {
+        files += 1;
+        bytes += fs20.statSync(p).size;
+      }
+    }
+  };
+  walk(root);
+  return { files, bytes };
+}
+function migrateLegacyMemory({
+  home = defaultHome(),
+  target = sharedMemoryDir(home),
+  legacy = legacyOpenCodeMemoryDir(home),
+  log = () => {}
+} = {}) {
+  if (!target || !legacy || path20.resolve(target) === path20.resolve(legacy)) {
+    return { migrated: false, reason: "same-or-empty-path", target, legacy };
+  }
+  try {
+    if (!fs20.statSync(legacy).isDirectory())
+      return { migrated: false, reason: "legacy-missing", target, legacy };
+  } catch {
+    return { migrated: false, reason: "legacy-missing", target, legacy };
+  }
+  if (fs20.existsSync(target)) {
+    return { migrated: false, reason: "target-exists", target, legacy };
+  }
+  try {
+    fs20.mkdirSync(path20.dirname(target), { recursive: true });
+    try {
+      fs20.renameSync(legacy, target);
+      log(`migrated memory book: ${legacy} -> ${target}`);
+      return { migrated: true, reason: "migrated", target, legacy };
+    } catch (renameError) {
+      const before = dirStats(legacy);
+      fs20.cpSync(legacy, target, { recursive: true, force: false, errorOnExist: true });
+      const after = dirStats(target);
+      if (after.files !== before.files || after.bytes !== before.bytes) {
+        throw new Error(`copy verification mismatch: ${before.files}/${before.bytes} vs ${after.files}/${after.bytes}`);
+      }
+      try {
+        fs20.rmSync(legacy, { recursive: true, force: true });
+        log(`migrated memory book by verified copy: ${legacy} -> ${target}`);
+      } catch (cleanupError) {
+        log(`memory copied to ${target}, legacy cleanup deferred (${cleanupError?.message || cleanupError}); rename error was ${renameError?.code || renameError?.message}`);
+      }
+      return { migrated: true, reason: "copied", target, legacy };
+    }
+  } catch (error) {
+    log(`memory migration failed: ${error?.message || error}`);
+    return { migrated: false, reason: "migration-failed", target, legacy, error: String(error?.message || error) };
+  }
+}
+
+// lib/skills-bridge.js
+import fs21 from "node:fs";
+import path21 from "node:path";
+var SKILLS_PROVIDER_NAME = "oc-memoir-shared-skills";
+var SHARED_SKILL_RANK = 700;
+var SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+function isDir2(p) {
+  try {
+    return fs21.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+function isFile2(p) {
+  try {
+    return fs21.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+function sharedSkillsDir(options = {}, home = defaultHome()) {
+  const custom = options?.sharedSkillsDir || process.env.OC_SHARED_SKILLS_DIR || "";
+  if (custom)
+    return path21.resolve(expandHomeDir(custom, home));
+  return home ? path21.resolve(home, "skills") : "";
+}
+function openCodeSkillsDir(home = defaultHome()) {
+  const cfg = openCodeConfigDir(home);
+  return cfg ? path21.join(cfg, "skills") : "";
+}
+function dshUserSkillsDir(options = {}, home = defaultHome()) {
+  if (options?.dshSkillsDir)
+    return path21.resolve(expandHomeDir(options.dshSkillsDir, home));
+  const fromEnv = String(process.env.DSH_HOME || "").trim();
+  if (fromEnv && isDir2(path21.join(fromEnv, "skills")))
+    return path21.join(fromEnv, "skills");
+  const appData = process.env.APPDATA || (home ? path21.join(home, "AppData", "Roaming") : "");
+  if (appData) {
+    const desk = path21.join(appData, "dsh-desktop", "harness", "skills");
+    if (isDir2(desk))
+      return desk;
+  }
+  if (fromEnv)
+    return path21.join(fromEnv, "skills");
+  return home ? path21.join(home, ".dsh", "skills") : "";
+}
+function scalar(value) {
+  if (value === "true")
+    return true;
+  if (value === "false")
+    return false;
+  const quoted = /^".*"$/.test(value) || /^'.*'$/.test(value);
+  if (quoted) {
+    const inner = value.slice(1, -1);
+    return value.startsWith('"') ? inner.replace(/\\"/g, '"') : inner.replace(/''/g, "'");
+  }
+  return value;
+}
+function stripComment(value) {
+  for (const quote of ['"', "'"]) {
+    if (value.startsWith(quote)) {
+      const end = value.indexOf(quote, 1);
+      return end < 0 ? value : value.slice(0, end + 1);
+    }
+  }
+  const marker = value.indexOf(" #");
+  return marker < 0 ? value : value.slice(0, marker).trim();
+}
+function boolVal(v) {
+  if (typeof v === "boolean")
+    return v;
+  if (typeof v === "string") {
+    const s = v.trim().toLowerCase();
+    if (["true", "yes", "on", "1"].includes(s))
+      return true;
+    if (["false", "no", "off", "0"].includes(s))
+      return false;
+  }
+  if (typeof v === "number")
+    return v !== 0;
+  return;
+}
+function parseSkillDocument(raw) {
+  if (typeof raw !== "string")
+    return;
+  const text = raw.replace(/^\uFEFF/, "");
+  const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  if (!m)
+    return;
+  const body = text.slice(m[0].length).trim();
+  const scalars = new Map;
+  const metadata = {};
+  const lines = m[1].split(`
+`);
+  let nestedKey;
+  for (let i = 0;i < lines.length; i++) {
+    const line = lines[i].replace(/\r$/, "");
+    if (!line.trim())
+      continue;
+    const indented = /^[ \t]/.test(line);
+    const colon = line.indexOf(":");
+    if (colon < 0)
+      continue;
+    const key = line.slice(0, colon).trim();
+    if (!key)
+      continue;
+    let value = line.slice(colon + 1).trim();
+    if (!indented && (value === ">" || value === ">-" || value === "|" || value === "|-")) {
+      const block = [];
+      while (i + 1 < lines.length && /^[ \t]+/.test(lines[i + 1])) {
+        block.push(lines[i + 1].trim());
+        i++;
+      }
+      value = block.join(value.startsWith("|") ? `
+` : " ").trim();
+      nestedKey = undefined;
+      if (value !== "")
+        scalars.set(key, value);
+      continue;
+    }
+    value = stripComment(value);
+    if (indented) {
+      if (nestedKey === "metadata" && value !== "")
+        metadata[key] = scalar(value);
+      continue;
+    }
+    nestedKey = value === "" ? key : undefined;
+    if (value !== "")
+      scalars.set(key, scalar(value));
+  }
+  const name = typeof scalars.get("name") === "string" ? scalars.get("name") : "";
+  const description = typeof scalars.get("description") === "string" ? scalars.get("description") : "";
+  if (!name || !description)
+    return;
+  const disModel = boolVal(scalars.get("disable-model-invocation"));
+  const metaAuto = metadata["opencode/autoinvoke"] !== undefined ? boolVal(metadata["opencode/autoinvoke"]) : undefined;
+  const autoinvoke = metaAuto !== undefined ? metaAuto : disModel === true ? false : undefined;
+  return {
+    name,
+    description,
+    whenToUse: typeof scalars.get("whenToUse") === "string" ? scalars.get("whenToUse") : undefined,
+    autoinvoke,
+    invocation: {
+      modelInvocable: disModel !== true,
+      userInvocable: boolVal(scalars.get("user-invocable")) !== false
+    },
+    metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
+    body
+  };
+}
+function listSkillItems(rootDir) {
+  if (!rootDir || !isDir2(rootDir))
+    return [];
+  let entries;
+  try {
+    entries = fs21.readdirSync(rootDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const e of entries) {
+    if (e.name.startsWith(".") || e.name === "node_modules")
+      continue;
+    const p = path21.join(rootDir, e.name);
+    let isDirEntry = false, filePath = "";
+    try {
+      const st = fs21.statSync(p);
+      if (st.isDirectory()) {
+        filePath = path21.join(p, "SKILL.md");
+        if (!isFile2(filePath))
+          continue;
+        isDirEntry = true;
+      } else if (st.isFile() && e.name.toLowerCase().endsWith(".md")) {
+        filePath = p;
+      } else
+        continue;
+    } catch {
+      continue;
+    }
+    let raw, st;
+    try {
+      raw = fs21.readFileSync(filePath, "utf8");
+      st = fs21.statSync(filePath);
+    } catch {
+      continue;
+    }
+    const parsed = parseSkillDocument(raw);
+    if (!parsed)
+      continue;
+    let realFile = filePath;
+    try {
+      realFile = fs21.realpathSync(filePath);
+    } catch {}
+    out.push({
+      id: isDirEntry ? e.name : e.name.slice(0, -3),
+      entryName: e.name,
+      name: parsed.name,
+      description: parsed.description,
+      whenToUse: parsed.whenToUse,
+      autoinvoke: parsed.autoinvoke,
+      invocation: parsed.invocation,
+      metadata: parsed.metadata,
+      path: realFile,
+      realDir: path21.dirname(realFile),
+      content: parsed.body,
+      _mtimeMs: st.mtimeMs,
+      _size: st.size
+    });
+  }
+  return out.sort((a, b) => a.entryName.localeCompare(b.entryName));
+}
+function collectSkillCandidates(dirs) {
+  const seenIds = new Set;
+  const out = [];
+  for (const dir of dirs || []) {
+    if (!dir)
+      continue;
+    for (const item of listSkillItems(dir)) {
+      if (seenIds.has(item.id))
+        continue;
+      seenIds.add(item.id);
+      out.push(item);
+    }
+  }
+  return out;
+}
+function toOpenCodeSkillInfo(item) {
+  const info = {
+    id: item.id,
+    name: item.name || item.id,
+    description: item.description,
+    path: item.path,
+    content: item.content || ""
+  };
+  if (item.autoinvoke !== undefined)
+    info.autoinvoke = item.autoinvoke;
+  return info;
+}
+function skillSourceStamp(dirs) {
+  const parts = [];
+  for (const dir of [...new Set((dirs || []).filter(Boolean))].sort()) {
+    parts.push("D:" + dir + (isDir2(dir) ? "=1;" : "=0;"));
+    if (!isDir2(dir))
+      continue;
+    let entries = [];
+    try {
+      entries = fs21.readdirSync(dir).sort();
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      if (name.startsWith(".") || name === "node_modules")
+        continue;
+      const p = path21.join(dir, name);
+      try {
+        const st = fs21.statSync(p);
+        if (st.isDirectory()) {
+          const f = path21.join(p, "SKILL.md");
+          try {
+            const fs2 = fs21.statSync(f);
+            parts.push(name + "/" + Math.round(fs2.mtimeMs) + ":" + fs2.size + ";");
+          } catch {}
+        } else if (name.toLowerCase().endsWith(".md")) {
+          parts.push(name + ":" + Math.round(st.mtimeMs) + ":" + st.size + ";");
+        }
+      } catch {}
+    }
+  }
+  return parts.join("|");
+}
+function watchSkillSourceDirs(dirs, onChange, { debounceMs = 900, intervalMs = 60000, log = () => {} } = {}) {
+  let stopped = false;
+  let timer = null;
+  const watchers = [];
+  const watchedPaths = new Set;
+  const attachWatches = () => {
+    for (const dir of new Set((dirs || []).filter(Boolean))) {
+      if (watchedPaths.has(dir) || !isDir2(dir))
+        continue;
+      try {
+        const w = fs21.watch(dir, { recursive: true }, () => schedule());
+        w.on?.("error", () => {});
+        watchers.push(w);
+        watchedPaths.add(dir);
+      } catch (e) {
+        log("skills watch unavailable on " + dir + ": " + (e?.message || e));
+      }
+    }
+  };
+  let lastStamp = skillSourceStamp(dirs);
+  const checkChanged = () => {
+    if (stopped)
+      return;
+    attachWatches();
+    const cur = skillSourceStamp(dirs);
+    if (cur !== lastStamp) {
+      lastStamp = cur;
+      try {
+        onChange();
+      } catch (e) {
+        log("skills onChange failed: " + (e?.message || e));
+      }
+    }
+  };
+  function schedule() {
+    if (stopped)
+      return;
+    clearTimeout(timer);
+    timer = setTimeout(checkChanged, debounceMs);
+    timer.unref?.();
+  }
+  attachWatches();
+  const interval = setInterval(checkChanged, Math.max(100, Number(intervalMs) || 60000));
+  interval.unref?.();
+  return () => {
+    if (stopped)
+      return;
+    stopped = true;
+    clearTimeout(timer);
+    clearInterval(interval);
+    for (const w of watchers) {
+      try {
+        w.close();
+      } catch {}
+    }
+    watchers.length = 0;
+  };
+}
+async function registerOpenCodeSkillsBridge(ctx, { options = {}, log = () => {} } = {}) {
+  const sharedDir = sharedSkillsDir(options);
+  const dshDir = dshUserSkillsDir(options);
+  const extraDirs = [sharedDir, dshDir];
+  const result = { enabled: false, added: 0, dispose: () => {} };
+  if (typeof ctx?.skill?.transform !== "function") {
+    log("ctx.skill.transform 不可用 → OpenCode 共享技能注入跳过");
+    return result;
+  }
+  let addedLast = 0;
+  await ctx.skill.transform((editor) => {
+    const existing = typeof editor.list === "function" ? editor.list() : [];
+    const ids = new Set(existing.map((s) => String(s.id)));
+    const names = new Set(existing.map((s) => String(s.name ?? "")));
+    let n = 0;
+    for (const item of collectSkillCandidates(extraDirs)) {
+      const info = toOpenCodeSkillInfo(item);
+      if (ids.has(String(info.id)) || names.has(String(info.name)))
+        continue;
+      editor.add(info);
+      ids.add(String(info.id));
+      names.add(String(info.name));
+      n++;
+    }
+    addedLast = n;
+    queueMicrotask(() => {
+      try {
+        const afterAll = typeof editor.list === "function" ? editor.list() : [];
+        log("shared skills transform applied: added=" + n + " before=" + existing.length + " totalAfterAllTransforms=" + afterAll.length + " dirs=" + extraDirs.join(", "));
+      } catch {}
+    });
+  });
+  const stopWatch = watchSkillSourceDirs(extraDirs, () => {
+    try {
+      const r = ctx.skill.reload?.();
+      if (r && typeof r.catch === "function")
+        r.catch(() => {});
+    } catch {}
+  }, { log });
+  result.enabled = true;
+  result.added = addedLast;
+  result.dispose = () => {
+    stopWatch();
+  };
+  return result;
+}
+function createSharedSkillsProvider({ getDirs, getSharedDir, openCodeDir, dshDir, log = () => {}, providerName = SKILLS_PROVIDER_NAME, rank = SHARED_SKILL_RANK }) {
+  const dirsFn = typeof getDirs === "function" ? getDirs : () => [getSharedDir ? getSharedDir() : sharedSkillsDir(), openCodeDir || openCodeSkillsDir(), dshDir || dshUserSkillsDir()];
+  const cache = new Map;
+  const cachedDoc = (item) => {
+    const hit = cache.get(item.path);
+    if (hit && hit.mtimeMs === item._mtimeMs && hit.size === item._size)
+      return hit.parsed;
+    const parsed = parseSkillDocument(fs21.readFileSync(item.path, "utf8"));
+    cache.set(item.path, { mtimeMs: item._mtimeMs, size: item._size, parsed });
+    return parsed;
+  };
+  return {
+    name: providerName,
+    async list(options = {}) {
+      options?.signal?.throwIfAborted?.();
+      const out = [];
+      const seenNames = new Set;
+      for (const item of collectSkillCandidates(dirsFn())) {
+        options?.signal?.throwIfAborted?.();
+        if (seenNames.has(item.name) || !SKILL_NAME_RE.test(item.name))
+          continue;
+        seenNames.add(item.name);
+        let parsed;
+        try {
+          parsed = cachedDoc(item);
+        } catch {
+          continue;
+        }
+        if (!parsed)
+          continue;
+        const candidate = {
+          name: parsed.name,
+          description: parsed.description,
+          invocation: parsed.invocation,
+          provider: providerName,
+          source: "custom",
+          rank: Number.isFinite(Number(rank)) ? Number(rank) : SHARED_SKILL_RANK,
+          locator: item.path,
+          resourceBase: { kind: "directory", path: item.realDir },
+          path: item.path
+        };
+        if (parsed.whenToUse !== undefined)
+          candidate.whenToUse = parsed.whenToUse;
+        if (parsed.metadata !== undefined)
+          candidate.metadata = parsed.metadata;
+        out.push(candidate);
+      }
+      return out;
+    },
+    async get(candidate, options = {}) {
+      options?.signal?.throwIfAborted?.();
+      const file = typeof candidate?.locator === "string" ? candidate.locator : candidate?.path;
+      if (typeof file !== "string" || !file)
+        return;
+      let raw;
+      try {
+        raw = fs21.readFileSync(file, "utf8");
+      } catch {
+        return;
+      }
+      const parsed = parseSkillDocument(raw);
+      if (!parsed || parsed.name !== candidate.name)
+        return;
+      const def = {
+        name: parsed.name,
+        description: parsed.description,
+        invocation: parsed.invocation,
+        provider: providerName,
+        source: "custom",
+        resourceBase: { kind: "directory", path: path21.dirname(file) },
+        path: candidate.path || file,
+        content: parsed.body
+      };
+      if (parsed.whenToUse !== undefined)
+        def.whenToUse = parsed.whenToUse;
+      if (parsed.metadata !== undefined)
+        def.metadata = parsed.metadata;
+      return def;
+    }
+  };
+}
+
+// lib/agents-bridge.js
+import fs22 from "node:fs";
+import path22 from "node:path";
+var SHARED_AGENTS_KEY = "shared-agents";
+var SHARED_AGENTS_SECTION = "oc-memoir:shared-agents";
+var SHARED_AGENTS_TEMPLATE = [
+  "<!-- 共享全局 AGENTS.md（oc-memoir） -->",
+  "<!-- 写在注释外的正文会同时注入 OpenCode 和 DSH；两边的原生全局 AGENTS.md 不会被插件改动。 -->",
+  "<!-- 不想共享某条规则就不要写在这里；编辑本文件后下一回合两端自动生效。 -->",
+  "",
+  ""
+].join(`
+`);
+function agentsStateDir(options = {}) {
+  if (options.agentsStateDir)
+    return path22.resolve(expandHomeDir(options.agentsStateDir));
+  const home = defaultHome();
+  return home ? path22.join(home, ".config", "oc-memoir") : path22.join(process.cwd(), ".oc-memoir-state");
+}
+function sharedAgentsFilePath(options = {}) {
+  const custom = options.sharedAgentsFile || process.env.OC_SHARED_AGENTS_FILE || "";
+  if (custom)
+    return path22.resolve(expandHomeDir(custom));
+  return path22.join(agentsStateDir(options), "AGENTS.md");
+}
+function isOff(value) {
+  return ["0", "off", "false"].includes(String(value ?? "").trim().toLowerCase());
+}
+function sharedAgentsEnabled(options = {}) {
+  return options.sharedAgents !== false && !isOff(process.env.OC_SHARED_AGENTS);
+}
+function ensureSharedAgentsFile(options = {}) {
+  const file = sharedAgentsFilePath(options);
+  fs22.mkdirSync(path22.dirname(file), { recursive: true });
+  try {
+    fs22.writeFileSync(file, SHARED_AGENTS_TEMPLATE, { encoding: "utf8", flag: "wx" });
+  } catch (e) {
+    if (!e || e.code !== "EEXIST")
+      throw e;
+  }
+  return file;
+}
+function readSharedAgentsBody(options = {}) {
+  const file = sharedAgentsFilePath(options);
+  let raw = "";
+  try {
+    raw = fs22.readFileSync(file, "utf8");
+  } catch {
+    return "";
+  }
+  return raw.replace(/<!--[\s\S]*?-->/g, "").trim();
+}
+function attachOpenCodeSharedAgents(ctx, { options = {}, log = () => {} } = {}) {
+  if (!sharedAgentsEnabled(options))
+    return { enabled: false, dispose() {} };
+  const hookFn = ctx?.session?.hook;
+  const entryObj = ctx?.session?.instructions?.entry;
+  const putFn = entryObj?.put;
+  const removeFn = entryObj?.remove;
+  if (typeof hookFn !== "function" || typeof putFn !== "function") {
+    log("shared-agents skip: instructions.entry.put or session.hook unavailable");
+    return { enabled: false, dispose() {} };
+  }
+  try {
+    ensureSharedAgentsFile(options);
+  } catch (e) {
+    log("shared-agents template create failed: " + (e?.message || e));
+  }
+  const state = new Map;
+  let disposed = false;
+  hookFn.call(ctx.session, "prompt", async (event) => {
+    if (disposed || !sharedAgentsEnabled(options))
+      return;
+    const sessionID = event?.sessionID;
+    if (!sessionID)
+      return;
+    try {
+      const body = readSharedAgentsBody(options);
+      const prev = state.get(sessionID) || "";
+      if (body === prev)
+        return;
+      if (body) {
+        await putFn.call(entryObj, { sessionID, key: SHARED_AGENTS_KEY, value: body });
+        state.set(sessionID, body);
+        log("shared agents entry put: session=" + sessionID + " key=" + SHARED_AGENTS_KEY + " chars=" + body.length);
+      } else if (prev) {
+        if (typeof removeFn === "function") {
+          await removeFn.call(entryObj, { sessionID, key: SHARED_AGENTS_KEY });
+          log("shared agents entry removed: session=" + sessionID + " key=" + SHARED_AGENTS_KEY);
+        }
+        state.delete(sessionID);
+      }
+      if (state.size > 2000)
+        state.delete(state.keys().next().value);
+    } catch (e) {
+      log("shared-agents-put-failed: " + (e?.message || e));
+    }
+  });
+  return {
+    enabled: true,
+    dispose() {
+      disposed = true;
+      state.clear();
+    }
+  };
+}
+function sharedAgentsSectionText(config = {}) {
+  return () => sharedAgentsEnabled(config) ? readSharedAgentsBody(config) : "";
+}
+
+// lib/dsh.js
+import fs23 from "node:fs";
+import os6 from "node:os";
+import path23 from "node:path";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+var name = "oc-memoir";
+var inject = ["tools"];
+var HERE = path23.dirname(fileURLToPath(import.meta.url));
 var CACHE_MS = 60000;
+var DIR_CACHE_MS = 20000;
+var SOURCE_KIND = "oc-memoir";
+var MOUNTED_KEY = Symbol.for("oc-memoir.dsh-mounted-roots");
+var CORDIS_ROOT_KEY = Symbol.for("cordis.root");
+function offFlag2(value) {
+  return ["0", "off", "false"].includes(String(value ?? "").trim().toLowerCase());
+}
+function isDir3(p) {
+  if (!p)
+    return false;
+  try {
+    return fs23.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+function optionalService(ctx, key) {
+  try {
+    if (typeof ctx?.get === "function") {
+      const got = ctx.get(key);
+      if (got)
+        return got;
+    }
+  } catch {}
+  try {
+    return ctx?.[key];
+  } catch {
+    return;
+  }
+}
+function explicitBookTarget(config) {
+  for (const candidate of [config?.bookDir, process.env.OC_MEMORY_BOOK]) {
+    if (candidate)
+      return path23.resolve(expandHomeDir(candidate));
+  }
+  return "";
+}
+function textOfMessage(message) {
+  if (!message)
+    return "";
+  const content = message.content ?? message.text;
+  if (typeof content === "string")
+    return content;
+  if (!Array.isArray(content))
+    return "";
+  return content.map((part) => typeof part === "string" ? part : typeof part?.text === "string" ? part.text : "").join(`
+`);
+}
+function isRealUserPrompt(message) {
+  if (!message)
+    return false;
+  if (message.source)
+    return message.source.kind === "user";
+  return message.role === "user" && !message.toolCallId && !message.tool_call_id;
+}
+function makeRecallMessage(block) {
+  const text = `<system-reminder>
+` + block + `
+</system-reminder>`;
+  return {
+    id: randomUUID(),
+    role: "user",
+    content: [{ type: "text", text }],
+    source: {
+      kind: SOURCE_KIND,
+      form: "snapshot",
+      sections: [{ name: SOURCE_KIND, text }]
+    }
+  };
+}
+function sessionCwd(agent) {
+  const cwd = agent?.session?.header?.cwd || agent?.session?.cwd || agent?.header?.cwd;
+  return typeof cwd === "string" && cwd.trim() ? cwd : "";
+}
+function apply(ctx, config = {}) {
+  config = config || {};
+  const mountedSet = globalThis[MOUNTED_KEY] || (globalThis[MOUNTED_KEY] = new Set);
+  let rootKey = ctx;
+  try {
+    rootKey = ctx[CORDIS_ROOT_KEY] || ctx;
+  } catch {
+    rootKey = ctx;
+  }
+  const safeLogger = (() => {
+    try {
+      return ctx?.logger;
+    } catch {
+      return;
+    }
+  })();
+  if (mountedSet.has(rootKey)) {
+    try {
+      safeLogger?.info?.("oc-memoir: duplicate apply on same root skipped");
+    } catch {}
+    return () => {};
+  }
+  mountedSet.add(rootKey);
+  let rootReleased = false;
+  const releaseRoot = () => {
+    if (!rootReleased) {
+      rootReleased = true;
+      mountedSet.delete(rootKey);
+    }
+  };
+  const toolsRegistry = optionalService(ctx, "tools");
+  if (!toolsRegistry || typeof toolsRegistry.register !== "function") {
+    try {
+      safeLogger?.warn?.("oc-memoir: DSH tools service is unavailable; plugin skipped");
+    } catch {}
+    releaseRoot();
+    return () => {};
+  }
+  const home = defaultHome();
+  const mode = projectMemoryMode(config);
+  const explicit = explicitBookTarget(config);
+  const sharedBook = sharedMemoryDir(home);
+  const fallbackProjectDir = config.projectDir || process.cwd();
+  const autoInitOn = config.autoInit !== false && !offFlag2(process.env.OC_MEMORY_AUTO_INIT);
+  const migrateOn = config.migrate !== false && !offFlag2(process.env.OC_MEMORY_MIGRATE);
+  const logFile = path23.resolve(expandHomeDir(config.logFile || process.env.OC_MEMORY_LOG || path23.join(os6.tmpdir(), "oc-memoir.log")));
+  function log(message) {
+    try {
+      fs23.mkdirSync(path23.dirname(logFile), { recursive: true });
+      fs23.appendFileSync(logFile, "[" + new Date().toISOString() + "] " + message + `
+`);
+    } catch {}
+  }
+  if (!explicit && mode !== "only" && migrateOn) {
+    migrateLegacyMemory({ home, target: sharedBook, log });
+  }
+  if (sharedAgentsEnabled(config)) {
+    try {
+      ensureSharedAgentsFile(config);
+    } catch (error) {
+      log("shared-agents template failed: " + (error?.message || error));
+    }
+    const spShared = optionalService(ctx, "systemPrompt");
+    if (spShared && typeof spShared.section === "function") {
+      try {
+        spShared.section({
+          name: SHARED_AGENTS_SECTION,
+          order: 8700,
+          interpolate: false,
+          text: sharedAgentsSectionText(config)
+        });
+        log("dsh shared AGENTS.md section registered: " + SHARED_AGENTS_SECTION);
+      } catch (error) {
+        log("shared-agents section failed: " + (error?.message || error));
+      }
+    }
+  }
+  const skillsBridgeOff = config.sharedSkills === false || offFlag2(process.env.OC_SHARED_SKILLS);
+  if (!skillsBridgeOff) {
+    let providerControl = null;
+    const skillsService = optionalService(ctx, "skills");
+    if (skillsService && typeof skillsService.registerProvider === "function") {
+      try {
+        const providerName = config.skillsProviderName || SKILLS_PROVIDER_NAME;
+        const rankCfg = config.skillsRank !== undefined && config.skillsRank !== null ? Number(config.skillsRank) : 700;
+        const sourceDirs = () => [sharedSkillsDir(config), openCodeSkillsDir(), dshUserSkillsDir(config)];
+        const provider = createSharedSkillsProvider({
+          getDirs: sourceDirs,
+          log,
+          providerName,
+          rank: rankCfg
+        });
+        const disposeProvider = skillsService.registerProvider((control) => {
+          providerControl = control;
+          return provider;
+        });
+        if (typeof ctx.effect === "function" && typeof disposeProvider === "function") {
+          ctx.effect(() => {
+            let done = false;
+            return () => {
+              if (!done) {
+                done = true;
+                disposeProvider();
+              }
+            };
+          }, "oc-memoir: shared skills provider");
+        }
+        log("dsh shared skills provider registered: " + providerName + " dirs=" + sourceDirs().join(", "));
+        const stopWatch = watchSkillSourceDirs(sourceDirs(), () => {
+          try {
+            providerControl?.invalidate?.();
+          } catch {}
+        }, { log });
+        if (typeof ctx.effect === "function") {
+          ctx.effect(() => {
+            let done = false;
+            return () => {
+              if (!done) {
+                done = true;
+                stopWatch();
+              }
+            };
+          }, "oc-memoir: shared skills watch");
+        }
+      } catch (error) {
+        log("skills-provider-register-failed: " + (error?.message || error));
+      }
+    } else {
+      log("skills service unavailable → 共享技能 provider 跳过");
+    }
+  }
+  const dirCache = new Map;
+  const ensuredDirs = new Set;
+  function bookDirFor(projectDir) {
+    const key = projectDir || fallbackProjectDir || "";
+    const hit = dirCache.get(key);
+    if (hit && Date.now() - hit.at < DIR_CACHE_MS)
+      return hit.dir;
+    let dir = resolveBookDir({ explicit, projectDir: key, homeBook: sharedBook, mode });
+    if (!dir && mode !== "only" && autoInitOn) {
+      const target = explicit || sharedBook;
+      if (target) {
+        try {
+          initBook(target);
+          dir = target;
+          log("auto-init: created book at " + target);
+        } catch (error) {
+          log("auto-init failed: " + (error?.message || error));
+        }
+      }
+    }
+    if (dir && isDir3(dir) && !ensuredDirs.has(dir)) {
+      try {
+        initBook(dir);
+      } catch {}
+      ensuredDirs.add(dir);
+    }
+    dirCache.set(key, { at: Date.now(), dir });
+    return dir;
+  }
+  const books = new Map;
+  const cardsMap = new Map;
+  const links = new Map;
+  const dirStamps = new Map;
+  function ensureFreshCache(dir) {
+    const cur = bookStamp(dir);
+    if (dirStamps.get(dir) !== cur) {
+      dirStamps.set(dir, cur);
+      books.delete(dir);
+      cardsMap.delete(dir);
+      links.delete(dir);
+    }
+  }
+  function cachedGet(map, key, build) {
+    const now = Date.now();
+    const hit = map.get(key);
+    if (hit && now - hit.at < CACHE_MS)
+      return hit.value;
+    const value = build();
+    map.set(key, { at: now, value });
+    if (map.size > 32)
+      map.delete(map.keys().next().value);
+    return value;
+  }
+  const bookFor = (dir) => {
+    ensureFreshCache(dir);
+    return cachedGet(books, dir, () => loadBook(dir));
+  };
+  const cardsFor = (dir) => {
+    ensureFreshCache(dir);
+    return cachedGet(cardsMap, dir, () => buildCards(dir));
+  };
+  function linkCtxFor(dir) {
+    ensureFreshCache(dir);
+    return cachedGet(links, dir, () => {
+      try {
+        const idx = loadIndex(dir);
+        return buildLinkContext(dir, { cards: cardsFor(dir), docs: idx ? idx.docs : [] });
+      } catch {
+        return null;
+      }
+    });
+  }
+  function rulesFileFor(bookDir) {
+    const custom = config.rulesFile || process.env.OC_MEMORY_RULES;
+    if (custom)
+      return path23.resolve(expandHomeDir(custom));
+    return bookDir ? path23.join(bookDir, "recall-rules.json") : path23.resolve(HERE, "..", "recall-rules.json");
+  }
+  function disabled(bookDir) {
+    if (config.enabled === false)
+      return true;
+    if (offFlag2(process.env.OC_MEMORY_RECALL))
+      return true;
+    try {
+      if (bookDir && fs23.existsSync(path23.join(bookDir, ".recall-off")))
+        return true;
+    } catch {}
+    return false;
+  }
+  function buildRecallBlock(bookDir, promptText) {
+    if (!bookDir || disabled(bookDir))
+      return { block: "", ids: [], ruleIds: [] };
+    ensureFreshCache(bookDir);
+    const cfg = loadRules(rulesFileFor(bookDir));
+    if (!cfg.enabled)
+      return { block: "", ids: [], ruleIds: [] };
+    if (config.maxEntries != null)
+      cfg.maxEntries = Math.max(1, Number(config.maxEntries) || 1);
+    if (config.maxChars != null)
+      cfg.maxChars = Math.max(120, Number(config.maxChars) || 600);
+    const ruleHit = recall({ entries: bookFor(bookDir), cfg, text: promptText });
+    const cardHit = recallCards({
+      cards: cardsFor(bookDir),
+      text: promptText,
+      max: cfg.maxEntries,
+      maxChars: cfg.maxChars
+    });
+    let connBlock = "";
+    const connIds = [];
+    if (cardHit.ids.length) {
+      try {
+        const conn = connectedPages(cardHit.ids, linkCtxFor(bookDir), { max: 1 });
+        if (conn.length) {
+          for (const item of conn)
+            connIds.push(item.rel);
+          connBlock = `【记忆关联 · 相连的页】与上面命中相连，供顺着查（不是命中本身）：
+` + conn.map((item) => "- [" + (item.tier || "关联") + "] " + item.title + "（" + item.rel + "）—— " + item.why).join(`
+`);
+        }
+      } catch {
+        connBlock = "";
+      }
+    }
+    return {
+      block: [ruleHit.block, cardHit.block, connBlock].filter(Boolean).join(`
+`),
+      ids: [...ruleHit.ids, ...cardHit.ids, ...connIds],
+      ruleIds: ruleHit.ids
+    };
+  }
+  const tools = buildTools({
+    getBookDir: (execInfo) => bookDirFor(execInfo?.projectDir || fallbackProjectDir),
+    log,
+    getStrict: () => config.strict === true
+  });
+  for (const tool of tools) {
+    try {
+      const def = {
+        name: tool.name,
+        description: tool.description,
+        parameters: structuredClone(tool.input),
+        output: {
+          schema: { type: "string" },
+          render: (_args, value) => [{ type: "text", text: String(value ?? "") }]
+        },
+        async execute(args, exec) {
+          const projectDir = sessionCwd(exec?.agent) || fallbackProjectDir;
+          const result = await tool.execute(args || {}, { projectDir });
+          if (tool.name === "memory_write") {
+            books.clear();
+            cardsMap.clear();
+            links.clear();
+            dirCache.clear();
+          }
+          return typeof result?.content === "string" ? result.content : JSON.stringify(result ?? "");
+        }
+      };
+      const registerOne = () => {
+        const dispose = toolsRegistry.register(def);
+        let done = false;
+        return () => {
+          if (done)
+            return;
+          done = true;
+          if (typeof dispose === "function")
+            dispose();
+        };
+      };
+      if (typeof ctx.effect === "function")
+        ctx.effect(registerOne, "oc-memoir: tool " + tool.name);
+      else
+        registerOne();
+      log("dsh tool registered: " + tool.name);
+    } catch (error) {
+      log("dsh tool-register-failed " + tool.name + ": " + (error?.message || error));
+    }
+  }
+  log("plugin loaded (dsh); sharedBook: " + (sharedBook || "(none)"));
+  log("project memory mode=" + mode);
+  const sp = optionalService(ctx, "systemPrompt");
+  if (sp && typeof sp.section === "function") {
+    try {
+      sp.section({
+        name: "oc-memoir:shared-memory",
+        order: 8800,
+        interpolate: false,
+        text: (context) => {
+          const projectDir = sessionCwd(context?.agent) || fallbackProjectDir;
+          const parts = [];
+          if (config.injectProtocol !== false)
+            parts.push(PROTOCOL_SHORT);
+          if (config.injectIndex !== false) {
+            const dir = bookDirFor(projectDir);
+            if (dir) {
+              const si = standingIndex(cardsFor(dir), { maxChars: Number(config.indexChars) || 1100 });
+              if (si.block)
+                parts.push(si.block);
+            }
+          }
+          return parts.join(`
+
+`);
+        }
+      });
+    } catch (error) {
+      log("system-prompt-section-failed: " + (error?.message || error));
+    }
+  }
+  const seenPrompts = new Set;
+  const lastBlock = new Map;
+  if (typeof ctx.on === "function") {
+    try {
+      ctx.on("agent/pre-step", async (payload, next) => {
+        const decision = typeof next === "function" ? await next() : { kind: "enter", messages: payload?.messages || [] };
+        try {
+          if (!decision || decision.kind !== "enter")
+            return decision;
+          if (payload?.signal?.aborted)
+            return decision;
+          const claimed = Array.isArray(payload?.messages) ? payload.messages : [];
+          const userMessages = claimed.filter(isRealUserPrompt);
+          if (!userMessages.length)
+            return decision;
+          const agent = payload.agent;
+          const sessionId = String(agent?.session?.id || agent?.id || "global");
+          const signature = userMessages.map((m) => m.id || textOfMessage(m)).join(`
+`);
+          if (seenPrompts.has(sessionId + "|" + signature))
+            return decision;
+          seenPrompts.add(sessionId + "|" + signature);
+          if (seenPrompts.size > 2000)
+            seenPrompts.delete(seenPrompts.values().next().value);
+          const projectDir = sessionCwd(agent) || fallbackProjectDir;
+          const bookDir = bookDirFor(projectDir);
+          if (!bookDir || disabled(bookDir))
+            return decision;
+          const promptText = textOfMessage(userMessages[userMessages.length - 1]);
+          if (!promptText.trim())
+            return decision;
+          const { block, ids, ruleIds } = buildRecallBlock(bookDir, promptText);
+          if (!block) {
+            log("inject session=" + sessionId + " key=oc-memoir chars=0 items=-");
+            return decision;
+          }
+          if (lastBlock.get(sessionId) === block) {
+            log("inject session=" + sessionId + " key=oc-memoir chars=0 items=- (dedup)");
+            return decision;
+          }
+          lastBlock.set(sessionId, block);
+          if (lastBlock.size > 500)
+            lastBlock.delete(lastBlock.keys().next().value);
+          log("inject session=" + sessionId + " key=oc-memoir chars=" + block.length + " items=" + (ids.join("|") || "-"));
+          if (ruleIds?.length) {
+            try {
+              record(bookDir, ruleIds, "offered");
+            } catch {}
+          }
+          const recallMessage = makeRecallMessage(block);
+          const admitted = Array.isArray(decision.messages) ? decision.messages : [];
+          return { ...decision, messages: [...admitted, recallMessage] };
+        } catch (error) {
+          log("pre-step-recall-failed: " + (error?.message || error));
+          return decision;
+        }
+      }, { global: true });
+      log("hook registered (dsh): agent/pre-step");
+    } catch (error) {
+      log("hook-register-failed (dsh): " + (error?.message || error));
+    }
+  }
+  if (typeof ctx.effect === "function") {
+    ctx.effect(() => releaseRoot, "oc-memoir: root mount guard");
+  }
+  return () => releaseRoot();
+}
+
+// index.js
+var CACHE_MS2 = 60000;
 function homeConfigMemory() {
-  const home = process.env.USERPROFILE || process.env.HOME || "";
-  return home ? path19.join(home, ".config", "opencode", "memory") : "";
+  return sharedMemoryDir();
 }
 function expandHome2(p) {
   const s = String(p || "");
@@ -4805,33 +6136,41 @@ function expandHome2(p) {
   if (s === "~")
     return home;
   if (s.startsWith("~/") || s.startsWith("~\\"))
-    return path19.join(home, s.slice(2));
+    return path24.join(home, s.slice(2));
   return s;
 }
-function explicitBookTarget(options) {
+function explicitBookTarget2(options) {
   for (const c of [options.bookDir, process.env.OC_MEMORY_BOOK]) {
     if (!c)
       continue;
-    return path19.resolve(expandHome2(c));
+    return path24.resolve(expandHome2(c));
   }
   return "";
 }
-var oc_memoir_default = {
+var plugin = {
   id: "oc-memoir",
+  name,
+  inject,
+  apply,
   async setup(ctx) {
     const options = ctx?.options || {};
     const projectDir = ctx?.location?.directory || process.cwd();
-    const here = path19.dirname(fileURLToPath(import.meta.url));
-    const logFile = options.logFile || process.env.OC_MEMORY_LOG || path19.join(os5.tmpdir(), "oc-memoir.log");
+    const here = path24.dirname(fileURLToPath2(import.meta.url));
+    const logFile = options.logFile || process.env.OC_MEMORY_LOG || path24.join(os7.tmpdir(), "oc-memoir.log");
     function log(msg) {
       try {
-        fs19.mkdirSync(path19.dirname(logFile), { recursive: true });
-        fs19.appendFileSync(logFile, `[${new Date().toISOString()}] ${msg}
+        fs24.mkdirSync(path24.dirname(logFile), { recursive: true });
+        fs24.appendFileSync(logFile, `[${new Date().toISOString()}] ${msg}
 `);
       } catch {}
     }
     const mode = projectMemoryMode(options);
-    const explicit = explicitBookTarget(options);
+    const explicit = explicitBookTarget2(options);
+    if (!explicit && mode !== "only") {
+      if (options.migrate !== false && !["0", "off", "false"].includes(String(process.env.OC_MEMORY_MIGRATE ?? "").toLowerCase())) {
+        migrateLegacyMemory({ home: defaultHome(), log });
+      }
+    }
     let bookDir = resolveBookDir({
       explicit,
       projectDir,
@@ -4855,7 +6194,22 @@ var oc_memoir_default = {
         }
       }
     }
-    const rulesFile = options.rulesFile || process.env.OC_MEMORY_RULES || (bookDir ? path19.join(bookDir, "recall-rules.json") : path19.join(here, "recall-rules.json"));
+    let skillsBridge = null;
+    const skillsBridgeOff = options.sharedSkills === false || ["0", "off", "false"].includes(String(process.env.OC_SHARED_SKILLS ?? "").toLowerCase());
+    if (!skillsBridgeOff) {
+      try {
+        skillsBridge = await registerOpenCodeSkillsBridge(ctx, { options, log });
+      } catch (e) {
+        log("skills-bridge-start-failed: " + (e && e.message || e));
+      }
+    }
+    let agentsBridge = null;
+    try {
+      agentsBridge = attachOpenCodeSharedAgents(ctx, { options, log });
+    } catch (e) {
+      log("agents-bridge-start-failed: " + (e && e.message || e));
+    }
+    const rulesFile = options.rulesFile || process.env.OC_MEMORY_RULES || (bookDir ? path24.join(bookDir, "recall-rules.json") : path24.join(here, "recall-rules.json"));
     const state = {
       bookAt: 0,
       book: new Map,
@@ -4867,7 +6221,20 @@ var oc_memoir_default = {
       cfg: null,
       lastBlock: new Map,
       protocolSent: new Set,
-      indexSent: new Set
+      indexSent: new Set,
+      bookStamp: ""
+    };
+    const syncExternalStamp = () => {
+      if (!bookDir)
+        return;
+      const cur = bookStamp(bookDir);
+      if (cur !== state.bookStamp) {
+        state.bookStamp = cur;
+        state.bookAt = 0;
+        state.cardsAt = 0;
+        state.linkAt = 0;
+        state.rulesAt = 0;
+      }
     };
     function disabled() {
       if (options.enabled === false)
@@ -4876,30 +6243,33 @@ var oc_memoir_default = {
       if (["0", "off", "false"].includes(env))
         return "env OC_MEMORY_RECALL";
       try {
-        if (bookDir && fs19.existsSync(path19.join(bookDir, ".recall-off")))
+        if (bookDir && fs24.existsSync(path24.join(bookDir, ".recall-off")))
           return ".recall-off";
       } catch {}
       return "";
     }
     const book = () => {
+      syncExternalStamp();
       const now = Date.now();
-      if (now - state.bookAt < CACHE_MS && state.book.size)
+      if (now - state.bookAt < CACHE_MS2 && state.book.size)
         return state.book;
       state.book = loadBook(bookDir);
       state.bookAt = now;
       return state.book;
     };
     const cards = () => {
+      syncExternalStamp();
       const now = Date.now();
-      if (now - state.cardsAt < CACHE_MS && state.cards.length)
+      if (now - state.cardsAt < CACHE_MS2 && state.cards.length)
         return state.cards;
       state.cards = buildCards(bookDir);
       state.cardsAt = now;
       return state.cards;
     };
     const linkCtx = () => {
+      syncExternalStamp();
       const now = Date.now();
-      if (now - state.linkAt < CACHE_MS && state.linkCtx)
+      if (now - state.linkAt < CACHE_MS2 && state.linkCtx)
         return state.linkCtx;
       try {
         const idx = loadIndex(bookDir);
@@ -4911,8 +6281,9 @@ var oc_memoir_default = {
       return state.linkCtx;
     };
     const cfg = () => {
+      syncExternalStamp();
       const now = Date.now();
-      if (now - state.rulesAt < CACHE_MS && state.cfg)
+      if (now - state.rulesAt < CACHE_MS2 && state.cfg)
         return state.cfg;
       const c = loadRules(rulesFile);
       if (options.maxEntries != null)
@@ -5063,9 +6434,21 @@ var oc_memoir_default = {
     } catch (e) {
       log(`hook-register-failed: ${e && e.message || e}`);
     }
-    return () => log("plugin disposed");
+    return () => {
+      try {
+        skillsBridge?.dispose?.();
+      } catch {}
+      try {
+        agentsBridge?.dispose?.();
+      } catch {}
+      log("plugin disposed");
+    };
   }
 };
+var oc_memoir_default = plugin;
 export {
-  oc_memoir_default as default
+  apply,
+  oc_memoir_default as default,
+  inject,
+  name
 };
