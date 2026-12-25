@@ -67,9 +67,19 @@ try {
     fs.writeFileSync(o.dshAgentsFile, "DSH原有准则B");
     const r = ensureAgentsHardlinks({ options: o, log: () => {} });
     const masterTxt = fs.readFileSync(o.sharedAgentsFile, "utf8");
-    check("主体合并两端原有规则且两个原生路径硬链接到主体",
+    check("主体默认取 OC 原文不拼接 DSH，且两个原生路径硬链接到同一主体",
       r.ok && isNativeAgentLinked(o.openCodeAgentsFile, o.sharedAgentsFile) && isNativeAgentLinked(o.dshAgentsFile, o.sharedAgentsFile) &&
-      masterTxt.includes("OC原有准则A") && masterTxt.includes("DSH原有准则B") && fs.readFileSync(o.dshAgentsFile, "utf8") === masterTxt);
+      masterTxt === "OC原有准则A" && !masterTxt.includes("DSH原有准则B") && fs.readFileSync(o.dshAgentsFile, "utf8") === masterTxt);
+    // seedFrom="dsh" 时默认取 DSH 原文
+    {
+      const oD = makeOpts("a1d");
+      fs.mkdirSync(path.dirname(oD.openCodeAgentsFile), { recursive: true });
+      fs.mkdirSync(path.dirname(oD.dshAgentsFile), { recursive: true });
+      fs.writeFileSync(oD.openCodeAgentsFile, "OC文本");
+      fs.writeFileSync(oD.dshAgentsFile, "DSH文本");
+      ensureAgentsHardlinks({ options: { ...oD, agentsSeedFrom: "dsh" }, log: () => {} });
+      check("agentsSeedFrom=dsh 时主体取 DSH 原文不拼接 OC", fs.readFileSync(oD.sharedAgentsFile, "utf8") === "DSH文本");
+    }
     check("原生目录零 .bak 残留且差异原文有外部备份",
       countBakInDir(path.dirname(o.openCodeAgentsFile)) === 0 && countBakInDir(path.dirname(o.dshAgentsFile)) === 0 && fs.existsSync(path.join(o.linkBackupDir, "files")));
 
@@ -152,6 +162,36 @@ try {
       r.ok && r.skipped.some((x) => x.reason === "overlap-or-nested-with-master") &&
       fs.existsSync(path.join(masterS, "m-skill", "SKILL.md")) &&
       !fs.lstatSync(nativeS).isSymbolicLink() && fs.existsSync(path.join(nativeS, "other-skill", "SKILL.md")));
+  }
+  // 4. DSH_HOME 已设但 skills 子目录尚未创建 -> dshUserSkillsDir 采用 DSH_HOME 并自动建 junction
+  {
+    const d = assertTmp(path.join(TMP, "dsh-no-skills-subdir"));
+    const dh = path.join(d, "custom-dsh-home");
+    fs.mkdirSync(dh, { recursive: true }); // skills 子目录刻意不存在
+    const o = { ...makeOpts("dsh-nosk"), dshSkillsDir: undefined, dshHome: dh };
+    const { dshUserSkillsDir } = await import(pathToFileURL(path.resolve("lib/skills-bridge.js")).href);
+    const resolved = dshUserSkillsDir(o);
+    const r = ensureSkillsJunctions({ options: o, log: () => {} });
+    // 环境变量 DSH_HOME 方式同样验证
+    const oldEnvDsh = process.env.DSH_HOME;
+    process.env.DSH_HOME = dh;
+    let envResolved = "";
+    try { envResolved = dshUserSkillsDir({}); } finally { if (oldEnvDsh === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = oldEnvDsh; }
+    check("DSH_HOME 未建 skills 子目录时仍采用 <DSH_HOME>/skills 并自动建 junction",
+      resolved === path.join(dh, "skills") && envResolved === path.join(dh, "skills") && r.ok && fs.lstatSync(resolved).isSymbolicLink() && fs.realpathSync(resolved) === fs.realpathSync(o.sharedSkillsDir));
+  }
+
+  // 5. 运行中主体 AGENTS.md 文件被删 -> heal 从幸存原生硬链接恢复主体并重新硬链接
+  {
+    const o = makeOpts("master-deleted-runtime");
+    fs.mkdirSync(path.dirname(o.sharedAgentsFile), { recursive: true });
+    fs.writeFileSync(o.sharedAgentsFile, "重要主体内容");
+    ensureAgentsHardlinks({ options: { ...o, seedFromNatives: false }, log: () => {} });
+    fs.unlinkSync(o.sharedAgentsFile); // 只删主体文件名，原生硬链接仍有 inode 内容
+    const okH = healAgentsHardlinks({ options: o, log: () => {} });
+    check("运行中主体 AGENTS.md 被删后 heal 自动恢复主文件并重新硬链接全部原生路径",
+      okH === true && fs.readFileSync(o.sharedAgentsFile, "utf8") === "重要主体内容" &&
+      isNativeAgentLinked(o.openCodeAgentsFile, o.sharedAgentsFile) && isNativeAgentLinked(o.dshAgentsFile, o.sharedAgentsFile));
   }
 } finally {
   try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}

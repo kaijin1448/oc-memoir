@@ -693,7 +693,7 @@ inject session=ses_xxx key=oc-memoir chars=234 items=GHELPE-26112201
 
 - **为什么不用文件 `symlink`**：Windows 普通权限创建文件符号链接会报 `EPERM`；NTFS 硬链接与目录 junction 都不需要管理员权限。DSH 原生还会把 `$DSH_HOME/AGENTS.md` 与 `~/.agents/AGENTS.md` 视为同一用户级候选组（同内容只渲染一次），所以主体只经原生路径加载一次。
 - **首次接入零丢失**：
-  - `AGENTS.md`：若主文件还是空模板，先把两端现有原生 `AGENTS.md` 正文合并进主文件（覆盖原生路径前把原文件字节备份到 `~/.local/share/oc-memoir-link-backups/files/`，绝不在原生目录留 `.bak`）。
+  - `AGENTS.md`：主文件为空模板时，**默认以 OpenCode 原生 `AGENTS.md` 原文填充为共用主体**（`agentsSeedFrom: "dsh"` 可改用 DSH 原文；只取一份原文、绝不拼接两份；覆盖原生路径前把原文件字节备份到 `~/.local/share/oc-memoir-link-backups/files/`，绝不在原生目录留 `.bak`）。
   - `skills`：先把原生 `skills` 目录里的技能**非覆盖并入** `~/.agents/skills`（同名保留主库版本），再把原目录整体移动到 `~/.local/share/oc-memoir-link-backups/dirs/` 备份，原地建 junction 指向主库。新增/修改 `~/.agents/skills` 下的技能，两端原生目录立即同步可见。
 - **原生加载、插件不重复注入**：检测到原生路径已硬链接/链接到主体时，OpenCode 自动跳过 `entry.put` 和 `skill.transform` 注入、DSH 跳过 `systemPrompt.section`，完全由宿主原生加载器读取并监听主文件。
 - **断链自愈**：编辑器若用「写临时文件再改名」保存导致硬链接断开，插件监听器在约 0.5 秒内把较新的内容写回主体并重新建立硬链接。

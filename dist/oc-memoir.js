@@ -5112,17 +5112,18 @@ function openCodeSkillsDir(home = defaultHome()) {
 function dshUserSkillsDir(options = {}, home = defaultHome()) {
   if (options?.dshSkillsDir)
     return path21.resolve(expandHomeDir(options.dshSkillsDir, home));
+  const fromOpt = options?.dshHome ? path21.resolve(expandHomeDir(String(options.dshHome), home)) : "";
   const fromEnv = String(process.env.DSH_HOME || "").trim();
-  if (fromEnv && isDir2(path21.join(fromEnv, "skills")))
-    return path21.join(fromEnv, "skills");
+  if (fromOpt)
+    return path21.join(fromOpt, "skills");
+  if (fromEnv)
+    return path21.join(path21.resolve(fromEnv), "skills");
   const appData = process.env.APPDATA || (home ? path21.join(home, "AppData", "Roaming") : "");
   if (appData) {
-    const desk = path21.join(appData, "dsh-desktop", "harness", "skills");
-    if (isDir2(desk))
-      return desk;
+    const deskHome = path21.join(appData, "dsh-desktop", "harness");
+    if (isDir2(deskHome) || isDir2(path21.join(deskHome, "skills")))
+      return path21.join(deskHome, "skills");
   }
-  if (fromEnv)
-    return path21.join(fromEnv, "skills");
   return home ? path21.join(home, ".dsh", "skills") : "";
 }
 function scalar(value) {
@@ -6145,7 +6146,6 @@ function resolveMigratedBookOverride(explicitPath, { home = defaultHome() } = {}
 // lib/native-links.js
 import fs24 from "node:fs";
 import path24 from "node:path";
-import crypto5 from "node:crypto";
 import os6 from "node:os";
 function isFile3(p) {
   try {
@@ -6160,9 +6160,6 @@ function isDir3(p) {
   } catch {
     return false;
   }
-}
-function shaOfText(t) {
-  return crypto5.createHash("sha256").update(t, "utf8").digest("hex");
 }
 function ocSkillsDirOf(options = {}) {
   if (options.openCodeSkillsDir)
@@ -6257,29 +6254,19 @@ function ensureAgentsHardlinks({ options = {}, log = () => {} } = {}) {
     const masterBody = readSharedAgentsBody({ sharedAgentsFile: master });
     if (masterText === null || !masterBody) {
       if (options.seedFromNatives !== false) {
-        const parts = [];
-        const seenSha = new Set;
-        for (const n of natives) {
+        const seedFrom = String(options.agentsSeedFrom || options.seedFrom || "opencode").toLowerCase();
+        const preferred = seedFrom === "dsh" ? dshNativeAgentsCompat(options) : openCodeAgentsFileCompat(options);
+        const ordered = [preferred, ...natives].filter(Boolean).map((p) => path24.resolve(p));
+        for (const n of [...new Set(ordered)]) {
           if (!isFile3(n) || isNativeAgentLinked(n, master))
             continue;
-          const t = fs24.readFileSync(n, "utf8").trim();
-          if (!t)
+          const raw = fs24.readFileSync(n, "utf8");
+          if (!raw.trim())
             continue;
-          const h = shaOfText(t);
-          if (!seenSha.has(h)) {
-            seenSha.add(h);
-            parts.push(t);
-          }
-        }
-        if (parts.length) {
-          atomicWriteText(master, parts.join(`
-
----
-
-`) + `
-`);
+          atomicWriteText(master, raw);
           masterText = fs24.readFileSync(master, "utf8");
-          log("agents hardlink master seeded from native files: chars=" + masterText.length);
+          log("agents hardlink master seeded from single source (" + (n === path24.resolve(preferred) ? seedFrom : "fallback-native") + "): chars=" + masterText.length);
+          break;
         }
       }
       if (masterText === null) {
@@ -6335,9 +6322,20 @@ function dshNativeAgentsCompat(options) {
 }
 function healAgentsHardlinks({ options = {}, log = () => {} } = {}) {
   const master = path24.resolve(sharedAgentsFilePath(options));
-  if (!isFile3(master))
-    return false;
   const natives = [openCodeAgentsFile(options), dshGlobalAgentsFile(options)].filter(Boolean).map((p) => path24.resolve(p));
+  if (!isFile3(master)) {
+    const survivor = natives.find((n) => isFile3(n));
+    if (!survivor)
+      return false;
+    try {
+      fs24.mkdirSync(path24.dirname(master), { recursive: true });
+      fs24.writeFileSync(master, fs24.readFileSync(survivor));
+      log("agents master AGENTS.md recreated from surviving native link: " + master);
+    } catch (e) {
+      log("agents master recreate failed: " + (e?.message || e));
+      return false;
+    }
+  }
   const lockFile = path24.join(linkBackupDir(options), ".state", "agents-hardlink.lock");
   return withFileLock(lockFile, () => {
     let changed = false;

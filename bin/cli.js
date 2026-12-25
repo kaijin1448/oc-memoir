@@ -33,7 +33,7 @@ import { listSkillItems, pruneLegacySkillLinks, sharedSkillsDir, openCodeSkillsD
 import { runLegacyPathMigration } from "../lib/path-migration.js";
 import { sharedAgentsFilePath, readSharedAgentsBody, ensureSharedAgentsFile, isNativeDshGlobalAgents } from "../lib/agents-bridge.js";
 
-const VERSION = "1.11.3";
+const VERSION = "1.11.4";
 
 function parseArgs(argv) {
   const out = { _: [], json: false, stale: true };
