@@ -80,7 +80,7 @@ const { DatabaseSync } = await import("node:sqlite");
         tool: "edit",
         state: {
           status: "error",
-          input: { filePath: "C:\\x\\y.md", oldString: "a" },
+          input: { filePath: "X:\\x\\y.md", oldString: "a" },
           error: "Could not find oldString in the file. It must match exactly.",
         },
       }),
@@ -94,7 +94,7 @@ const { DatabaseSync } = await import("node:sqlite");
     JSON.stringify({
       type: "tool",
       tool: "read",
-      state: { status: "error", input: { filePath: "C:\\nope.md" }, error: "File not found" },
+      state: { status: "error", input: { filePath: "X:\\nope.md" }, error: "File not found" },
     }),
     now - 4000,
   );

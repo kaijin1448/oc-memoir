@@ -4552,7 +4552,7 @@ var PROTOCOL_MD = `# 记忆协议
 
 四句话版本：**分层存、只记结论、重复不写、常用靠索引。**
 
-> 本记忆册由 OpenCode 与 DSH（DeepSeek Harness）共用：默认在用户主目录的 \`~/memory\`，两边写入的记忆对彼此可见。
+> 本记忆册由 OpenCode 与 DSH（DeepSeek Harness）共用：默认在用户主目录的 \`~/.agents/memory\`，两边写入的记忆对彼此可见。
 
 ## 一、分档
 
@@ -4998,6 +4998,9 @@ function sharedMemoryDir(home = defaultHome()) {
   const override = String(process.env.OC_MEMORY_SHARED_DIR || "").trim();
   if (override)
     return path20.resolve(expandHomeDir(override, home));
+  return home ? path20.resolve(home, ".agents", "memory") : "";
+}
+function previousSharedMemoryDir(home = defaultHome()) {
   return home ? path20.resolve(home, "memory") : "";
 }
 function legacyOpenCodeMemoryDir(home = defaultHome()) {
@@ -5024,45 +5027,51 @@ function dirStats(root) {
 function migrateLegacyMemory({
   home = defaultHome(),
   target = sharedMemoryDir(home),
-  legacy = legacyOpenCodeMemoryDir(home),
+  legacy = null,
   log = () => {}
 } = {}) {
-  if (!target || !legacy || path20.resolve(target) === path20.resolve(legacy)) {
-    return { migrated: false, reason: "same-or-empty-path", target, legacy };
-  }
-  try {
-    if (!fs20.statSync(legacy).isDirectory())
-      return { migrated: false, reason: "legacy-missing", target, legacy };
-  } catch {
-    return { migrated: false, reason: "legacy-missing", target, legacy };
-  }
-  if (fs20.existsSync(target)) {
-    return { migrated: false, reason: "target-exists", target, legacy };
-  }
-  try {
-    fs20.mkdirSync(path20.dirname(target), { recursive: true });
+  const rawList = Array.isArray(legacy) ? legacy : legacy ? [legacy] : [previousSharedMemoryDir(home), legacyOpenCodeMemoryDir(home)];
+  const candidates = rawList.filter(Boolean).map((p) => path20.resolve(expandHomeDir(String(p), home)));
+  const targetResolved = target ? path20.resolve(expandHomeDir(String(target), home)) : "";
+  if (!targetResolved || candidates.length === 0)
+    return { migrated: false, reason: "same-or-empty-path", target: targetResolved, legacy: candidates[0] || "" };
+  if (fs20.existsSync(targetResolved))
+    return { migrated: false, reason: "target-exists", target: targetResolved, legacy: candidates[0] };
+  const found = candidates.find((c) => {
+    if (c === targetResolved)
+      return false;
     try {
-      fs20.renameSync(legacy, target);
-      log(`migrated memory book: ${legacy} -> ${target}`);
-      return { migrated: true, reason: "migrated", target, legacy };
+      return fs20.statSync(c).isDirectory();
+    } catch {
+      return false;
+    }
+  });
+  if (!found)
+    return { migrated: false, reason: "legacy-missing", target: targetResolved, legacy: candidates[0] };
+  try {
+    fs20.mkdirSync(path20.dirname(targetResolved), { recursive: true });
+    try {
+      fs20.renameSync(found, targetResolved);
+      log("migrated memory book: " + found + " -> " + targetResolved);
+      return { migrated: true, reason: "migrated", target: targetResolved, legacy: found };
     } catch (renameError) {
-      const before = dirStats(legacy);
-      fs20.cpSync(legacy, target, { recursive: true, force: false, errorOnExist: true });
-      const after = dirStats(target);
+      const before = dirStats(found);
+      fs20.cpSync(found, targetResolved, { recursive: true, force: false, errorOnExist: true });
+      const after = dirStats(targetResolved);
       if (after.files !== before.files || after.bytes !== before.bytes) {
-        throw new Error(`copy verification mismatch: ${before.files}/${before.bytes} vs ${after.files}/${after.bytes}`);
+        throw new Error("copy verification mismatch: " + before.files + "/" + before.bytes + " vs " + after.files + "/" + after.bytes);
       }
       try {
-        fs20.rmSync(legacy, { recursive: true, force: true });
-        log(`migrated memory book by verified copy: ${legacy} -> ${target}`);
+        fs20.rmSync(found, { recursive: true, force: true });
+        log("migrated memory book by verified copy: " + found + " -> " + targetResolved);
       } catch (cleanupError) {
-        log(`memory copied to ${target}, legacy cleanup deferred (${cleanupError?.message || cleanupError}); rename error was ${renameError?.code || renameError?.message}`);
+        log("memory copied to " + targetResolved + ", legacy cleanup deferred; rename error was " + (renameError?.code || renameError?.message));
       }
-      return { migrated: true, reason: "copied", target, legacy };
+      return { migrated: true, reason: "copied", target: targetResolved, legacy: found };
     }
   } catch (error) {
-    log(`memory migration failed: ${error?.message || error}`);
-    return { migrated: false, reason: "migration-failed", target, legacy, error: String(error?.message || error) };
+    log("memory migration failed: " + (error?.message || error));
+    return { migrated: false, reason: "migration-failed", target: targetResolved, legacy: found, error: String(error?.message || error) };
   }
 }
 
@@ -5090,7 +5099,7 @@ function sharedSkillsDir(options = {}, home = defaultHome()) {
   const custom = options?.sharedSkillsDir || process.env.OC_SHARED_SKILLS_DIR || "";
   if (custom)
     return path21.resolve(expandHomeDir(custom, home));
-  return home ? path21.resolve(home, "skills") : "";
+  return home ? path21.resolve(home, ".agents", "skills") : "";
 }
 function openCodeSkillsDir(home = defaultHome()) {
   const cfg = openCodeConfigDir(home);
@@ -5535,17 +5544,29 @@ var SHARED_AGENTS_TEMPLATE = [
   ""
 ].join(`
 `);
-function agentsStateDir(options = {}) {
-  if (options.agentsStateDir)
-    return path22.resolve(expandHomeDir(options.agentsStateDir));
-  const home = defaultHome();
-  return home ? path22.join(home, ".config", "oc-memoir") : path22.join(process.cwd(), ".oc-memoir-state");
-}
 function sharedAgentsFilePath(options = {}) {
   const custom = options.sharedAgentsFile || process.env.OC_SHARED_AGENTS_FILE || "";
   if (custom)
     return path22.resolve(expandHomeDir(custom));
-  return path22.join(agentsStateDir(options), "AGENTS.md");
+  const home = defaultHome();
+  return home ? path22.join(home, ".agents", "AGENTS.md") : path22.join(process.cwd(), ".agents", "AGENTS.md");
+}
+function dshAgentsHomeDir(options = {}, home = defaultHome()) {
+  const custom = options.dshAgentsHome || process.env.DSH_AGENTS_HOME || "";
+  if (custom)
+    return path22.resolve(expandHomeDir(custom, home));
+  return home ? path22.join(home, ".agents") : "";
+}
+function isNativeDshGlobalAgents(options = {}) {
+  const file = path22.resolve(sharedAgentsFilePath(options));
+  const roots = [];
+  const ah = dshAgentsHomeDir(options);
+  if (ah)
+    roots.push(ah);
+  const dh = options.dshHome || process.env.DSH_HOME || "";
+  if (dh)
+    roots.push(path22.resolve(expandHomeDir(String(dh))));
+  return roots.some((r) => path22.resolve(path22.join(r, "AGENTS.md")) === file);
 }
 function isOff(value) {
   return ["0", "off", "false"].includes(String(value ?? "").trim().toLowerCase());
@@ -5778,7 +5799,10 @@ function apply(ctx, config = {}) {
     } catch (error) {
       log("shared-agents template failed: " + (error?.message || error));
     }
-    const spShared = optionalService(ctx, "systemPrompt");
+    const spShared = isNativeDshGlobalAgents(config) ? null : optionalService(ctx, "systemPrompt");
+    if (isNativeDshGlobalAgents(config)) {
+      log("dsh shared AGENTS.md uses native user-global loader: " + (config.sharedAgentsFile || "~/.agents/AGENTS.md"));
+    }
     if (spShared && typeof spShared.section === "function") {
       try {
         spShared.section({

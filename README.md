@@ -372,19 +372,19 @@ cp dist/oc-memoir.js ~/.config/opencode/plugins/
 
 > 2.x 的键是 **`plugins`（复数）**，写成 `plugin` 不生效。改完重启桌面版。
 
-> 首次加载若找不到记忆册，插件会自动在共享目录 `~/memory`（OpenCode 配置目录的上一层）建一份骨架（也可先手动 `oc-memoir init`）。不想要这个行为：配置 `autoInit: false` 或设 `OC_MEMORY_AUTO_INIT=0`。
+> 首次加载若找不到记忆册，插件会自动在共享目录 `~/.agents/memory`（OpenCode 配置目录的上一层）建一份骨架（也可先手动 `oc-memoir init`）。不想要这个行为：配置 `autoInit: false` 或设 `OC_MEMORY_AUTO_INIT=0`。
 
 ---
 
 ## 配置
 
-优先级：`options` > 环境变量 > 约定路径。共享用户册默认为 `~/memory`（OpenCode 配置目录上一层的 `memory`），OpenCode 与 DSH 解析结果一致。
+优先级：`options` > 环境变量 > 约定路径。共享用户册默认为 `~/.agents/memory`（OpenCode 配置目录上一层的 `memory`），OpenCode 与 DSH 解析结果一致。
 
 | 项 | 默认 | 说明 |
 |---|---|---|
-| `bookDir` | `.opencode/memory` → `~/memory` | 记忆册根目录（显式指定时优先） |
+| `bookDir` | `.opencode/memory` → `~/.agents/memory` | 记忆册根目录（显式指定时优先） |
 | `projectMemory` | `auto` | 作用域：`auto` 项目册优先、没有再用共享册；`off` 只用共享册（跳过项目册，确保两个 Harness 始终共用一本）；`only` 只认项目册，找不到就是不配（不回落、不自动建库）；`OC_MEMORY_PROJECT_MEMORY` 同名覆盖 |
-| `autoInit` | `true` | 找不到记忆册时自动建一份（只建在共享目录 `~/memory` 或显式配置的 `bookDir` / `OC_MEMORY_BOOK`；**不会**建在项目目录）；`OC_MEMORY_AUTO_INIT=0` 关 |
+| `autoInit` | `true` | 找不到记忆册时自动建一份（只建在共享目录 `~/.agents/memory` 或显式配置的 `bookDir` / `OC_MEMORY_BOOK`；**不会**建在项目目录）；`OC_MEMORY_AUTO_INIT=0` 关 |
 | `rulesFile` | `<bookDir>/recall-rules.json` | 召回规则文件 |
 | `maxEntries` / `maxChars` | `2` / `600` | 单次召回的上限（条数 / 字符） |
 | `injectProtocol` | `true` | 每会话首次注入记忆协议（约 300 字） |
@@ -394,9 +394,9 @@ cp dist/oc-memoir.js ~/.config/opencode/plugins/
 | `enabled` | `true` | `false` 全停 |
 | `strict` | `false` | 严格模式：把 related 当 none |
 
-环境变量：`OC_MEMORY_SHARED_DIR`（共享目录位置覆盖，默认 `~/memory`） / `OC_MEMORY_BOOK` / `OC_MEMORY_PROJECT_MEMORY`（`auto` / `off` / `only`，默认 `auto`） / `OC_MEMORY_RULES` / `OC_MEMORY_LOG` / `OC_MEMORY_RECALL=0` / `OC_MEMORY_AUTO_INIT=0`（关自动建库） / `OC_MEMORY_STRICT=1` / `OC_MEMORY_INDEX_TTL`（索引清单校验间隔毫秒，默认 20000）/ `OC_MEMORY_CANDIDATES`（单次检索候选上限，默认 400）/ `OC_MEMORY_SYN_WEIGHT`（纯同义词 BM25 权重，默认 0.3）/ `OC_MEMORY_NO_SQLITE=1`（强制回退 JSON 索引）/ `OC_MEMORY_DOC_CACHE`（页内容缓存条数，默认 2000）/ `OC_MEMORY_PY`（同音容错总开关，`0` 关；其余 `OC_MEMORY_PY_*` 见「同音容错」）。
+环境变量：`OC_MEMORY_SHARED_DIR`（共享目录位置覆盖，默认 `~/.agents/memory`） / `OC_MEMORY_BOOK` / `OC_MEMORY_PROJECT_MEMORY`（`auto` / `off` / `only`，默认 `auto`） / `OC_MEMORY_RULES` / `OC_MEMORY_LOG` / `OC_MEMORY_RECALL=0` / `OC_MEMORY_AUTO_INIT=0`（关自动建库） / `OC_MEMORY_STRICT=1` / `OC_MEMORY_INDEX_TTL`（索引清单校验间隔毫秒，默认 20000）/ `OC_MEMORY_CANDIDATES`（单次检索候选上限，默认 400）/ `OC_MEMORY_SYN_WEIGHT`（纯同义词 BM25 权重，默认 0.3）/ `OC_MEMORY_NO_SQLITE=1`（强制回退 JSON 索引）/ `OC_MEMORY_DOC_CACHE`（页内容缓存条数，默认 2000）/ `OC_MEMORY_PY`（同音容错总开关，`0` 关；其余 `OC_MEMORY_PY_*` 见「同音容错」）。
 
-**找不到 book 时**：默认自动在共享目录 `~/memory` 建一份（已存在的书一律不碰；建库失败只写日志，不阻塞启动）。关掉自动建库后，工具仍注册，但明确回「没有配置记忆册目录」，不静默失败。
+**找不到 book 时**：默认自动在共享目录 `~/.agents/memory` 建一份（已存在的书一律不碰；建库失败只写日志，不阻塞启动）。关掉自动建库后，工具仍注册，但明确回「没有配置记忆册目录」，不静默失败。
 
 ### 倒排索引
 
@@ -455,7 +455,7 @@ oc-memoir backup unschedule                       删除计划任务
 oc-memoir help | --version
 ```
 
-通用选项：`--book <dir>` 记忆册目录（默认 `.opencode/memory` → `~/memory`）；`--db <file>` opencode 会话库（默认 `~/.local/share/opencode/opencode.db`）；`--out <file>` 报告写到文件；`--json` 输出 JSON。
+通用选项：`--book <dir>` 记忆册目录（默认 `.opencode/memory` → `~/.agents/memory`）；`--db <file>` opencode 会话库（默认 `~/.local/share/opencode/opencode.db`）；`--out <file>` 报告写到文件；`--json` 输出 JSON。
 
 各命令说明：
 
@@ -508,7 +508,7 @@ CLI 路径解析顺序：`options.cliPath` → `$OC_MEMOIR_HOME/bin/cli.js` → 
 
 | 模块 | 职责 |
 |---|---|
-| `lib/scope.js` | 记忆册作用域：项目级 `<cwd>/.opencode/memory` 与共享册 `~/memory` 的 `auto` / `off` / `only` 判定（纯函数） |
+| `lib/scope.js` | 记忆册作用域：项目级 `<cwd>/.opencode/memory` 与共享册 `~/.agents/memory` 的 `auto` / `off` / `only` 判定（纯函数） |
 | `lib/store.js` | 读写入层：分档落盘、写入门（遥测/结构/重复）、索引维护与硬闸 |
 | `lib/init.js` | 记忆册骨架生成（CLI `init` 与插件自动建库共用） |
 | `lib/sources.js` | 统一「页面来源」：只认 book 内部的 `.md` 页 |
@@ -545,24 +545,24 @@ CLI 路径解析顺序：`options.cliPath` → `$OC_MEMOIR_HOME/bin/cli.js` → 
 ```bash
 # 明文 tar.gz，默认写到 book 同级的 oc-memoir-backups/
 oc-memoir backup
-oc-memoir backup --out "D:\sync\memoir-bk" --keep 14
+oc-memoir backup --out "X:\sync\memoir-bk" --keep 14
 
 # 加密：口令从环境变量或文件读（不落命令历史），AES-256-GCM
-OC_BK_PASS='你的口令' oc-memoir backup --out "D:\sync\memoir-bk" --pass-env OC_BK_PASS
-oc-memoir backup --out "D:\sync\memoir-bk" --pass-file "D:\keys\memoir.key"
-oc-memoir backup --out "D:\sync\memoir-bk" --pass-file "D:\keys\memoir.key" --hint "提示：和工作项目有关"
+OC_BK_PASS='你的口令' oc-memoir backup --out "X:\sync\memoir-bk" --pass-env OC_BK_PASS
+oc-memoir backup --out "X:\sync\memoir-bk" --pass-file "X:\keys\memoir.key"
+oc-memoir backup --out "X:\sync\memoir-bk" --pass-file "X:\keys\memoir.key" --hint "提示：和工作项目有关"
 
 # 校验完整性（重算 sha256 对比 .sha256）
-oc-memoir backup verify "D:\sync\memoir-bk\oc-memoir-20261124-0009.tar.gz.enc"
+oc-memoir backup verify "X:\sync\memoir-bk\oc-memoir-20261124-0009.tar.gz.enc"
 
 # 忘记口令时看提示（不解密）
-oc-memoir backup hint "D:\sync\memoir-bk\oc-memoir-20261124-0009.tar.gz.enc"
+oc-memoir backup hint "X:\sync\memoir-bk\oc-memoir-20261124-0009.tar.gz.enc"
 
 # 一键还原（默认解到一个新目录，绝不覆盖原书）
-oc-memoir backup restore "D:\sync\memoir-bk\oc-memoir-20261123-2309.tar.gz.enc" --to "D:\restore\memoir" --pass-file "D:\keys\memoir.key"
+oc-memoir backup restore "X:\sync\memoir-bk\oc-memoir-20261123-2309.tar.gz.enc" --to "X:\restore\memoir" --pass-file "X:\keys\memoir.key"
 
 # 夜间自动备份：创建 Windows 每日计划任务（默认 03:00，保留最近 14 份）
-oc-memoir backup schedule --time 03:00 --keep 14 --pass-file "D:\keys\memoir.key"
+oc-memoir backup schedule --time 03:00 --keep 14 --pass-file "X:\keys\memoir.key"
 oc-memoir backup unschedule
 ```
 
@@ -684,12 +684,12 @@ inject session=ses_xxx key=oc-memoir chars=234 items=GHELPE-26112201
 
 ## 共用一份共享 AGENTS.md（非破坏注入，OpenCode ↔ DSH）
 
-插件默认提供一份独立的共享文件（默认 `~/.config/oc-memoir/AGENTS.md`），把同一份正文同时注入 OpenCode 与 DSH，**绝不修改两端各自的原生全局 `AGENTS.md`**（OpenCode 的 `~/.config/opencode/AGENTS.md` 与 DSH 的 `$DSH_HOME/AGENTS.md` 原样保留、各自原生加载）。
+插件默认提供一份独立的共享文件（默认 `~/.agents/AGENTS.md`（DSH 原生加载、OpenCode 插件注入）），把同一份正文同时注入 OpenCode 与 DSH，**绝不修改两端各自的原生全局 `AGENTS.md`**（OpenCode 的 `~/.config/opencode/AGENTS.md` 与 DSH 的 `$DSH_HOME/AGENTS.md` 原样保留、各自原生加载）。
 
-- **共享文件位置**：默认 `~/.config/oc-memoir/AGENTS.md`，可用 `sharedAgentsFile` 或环境变量 `OC_SHARED_AGENTS_FILE` 指定别处。首次运行以独占模式创建模板（已存在则不覆盖）。
+- **共享文件位置**：默认 `~/.agents/AGENTS.md`（DSH 原生直接加载该路径，因此 DSH 不再重复挂 section；OpenCode 由插件注入），可用 `sharedAgentsFile` 或环境变量 `OC_SHARED_AGENTS_FILE` 指定别处。首次运行以独占模式创建模板（已存在则不覆盖）。
 - **注入方式**：
   - OpenCode：通过官方 `ctx.session.instructions.entry.put`（键名 `shared-agents`）作为 durable instruction entry 注入，内容变化在下一 step 边界自动通知模型；共享正文清空时自动 `entry.remove`。
-  - DSH：通过官方 `ctx.systemPrompt.section`（`oc-memoir:shared-agents`，`order=8700`）注入，每次渲染动态读取文件，编辑后下一回合即生效。
+  - DSH：默认文件为 DSH 原生用户级路径 `~/.agents/AGENTS.md`，直接由 DSH 原生指令加载器读取（插件自动跳过 section 避免重复）；若改成自定义非原生路径，则通过 `ctx.systemPrompt.section` 动态注入。
 - **注释不注入**：`<!-- ... -->` HTML 注释只供人阅读说明，注入前自动剥离；默认模板正文为空（0 字注入，零干扰）。
 - **与原生文件的关系**：原生 `AGENTS.md` 是各端自身的基础准则；共享文件只放你希望两端额外共同遵守的规则，避免写重复内容。项目级 `AGENTS.md` 仍按各项目独立加载。
 - **开关与 CLI**：`sharedAgents: false` 或环境变量 `OC_SHARED_AGENTS=0` 关闭。CLI `oc-memoir shared-agents` 查看共享文件路径与有效正文字数；`oc-memoir shared-agents --create` 创建空模板。
@@ -712,8 +712,8 @@ inject session=ses_xxx key=oc-memoir chars=234 items=GHELPE-26112201
 
 ### 属于设计边界（非 bug，但配置不当会像“失效”）
 
-- **`projectMemory` 默认是 `auto`**：只要当前项目目录下存在 `<project>/.opencode/memory`，该项目内两个 Harness 都会优先用它而不是 `~/memory`。若希望任何情况下都严格共用 `~/memory`，两边配置都设 `projectMemory: "off"`。
-- **显式 `bookDir` / `OC_MEMORY_BOOK` 优先级最高**：只给一端指定自定义 `bookDir` 会造成两边读写不同册。默认不配即共用 `~/memory`。
+- **`projectMemory` 默认是 `auto`**：只要当前项目目录下存在 `<project>/.opencode/memory`，该项目内两个 Harness 都会优先用它而不是 `~/.agents/memory`。若希望任何情况下都严格共用 `~/.agents/memory`，两边配置都设 `projectMemory: "off"`。
+- **显式 `bookDir` / `OC_MEMORY_BOOK` 优先级最高**：只给一端指定自定义 `bookDir` 会造成两边读写不同册。默认不配即共用 `~/.agents/memory`。
 - **DSH `link:` 热重载的 ESM 缓存**：DSH 对入口文件重载不会刷新不带 query 的 `lib/*.js` 相对导入；改动 `lib/` 代码后需重启 DSH 才加载到最新 `lib`（OpenCode 装的是单文件 bundle，热重载立即全量生效）。
 - **技能只桥接文件系统技能**：只收带 `name` + `description` frontmatter 的 `SKILL.md` / `.md`；插件内建 provider 技能不复制（避免把依赖宿主专属工具的技能搬到另一端误用）。
 - **写锁超时策略**：写锁等待上限 2.5 秒、属主僵死判据 20 秒；超时降级继续写，以可用性优先。
@@ -726,7 +726,7 @@ inject session=ses_xxx key=oc-memoir chars=234 items=GHELPE-26112201
 
 | 角色 | 默认目录 | 说明 |
 |---|---|---|
-| 共享库目录 S | `~/skills`（如 `<user-home>\skills`） | 共享库根目录；用户已有的 `~/skills` 技能天然进入共享。可用 `sharedSkillsDir` / `OC_SHARED_SKILLS_DIR` 改位置 |
+| 共享库目录 S | `~/.agents/skills`（如 `<user-home>\skills`） | 共享库根目录；用户已有的 `~/.agents/skills` 技能天然进入共享。可用 `sharedSkillsDir` / `OC_SHARED_SKILLS_DIR` 改位置 |
 | OpenCode 原生技能目录 O | `<OpenCode配置目录>/skills` | OpenCode 自己的技能，全部共享给 DSH |
 | DSH 用户技能目录 D | `<DSH_HOME>/skills`（Desktop 为 `.../harness/skills`） | DSH 的用户技能，全部共享给 OpenCode |
 
@@ -739,7 +739,7 @@ inject session=ses_xxx key=oc-memoir chars=234 items=GHELPE-26112201
 | 项 | 默认 | 说明 |
 |---|---|---|
 | `sharedSkills` | `true` | 设为 `false`（或环境变量 `OC_SHARED_SKILLS=0`）关闭共享技能功能（不影响记忆功能） |
-| `sharedSkillsDir` | `~/skills` | 共享库目录位置，环境变量 `OC_SHARED_SKILLS_DIR` 同名覆盖 |
+| `sharedSkillsDir` | `~/.agents/skills` | 共享库目录位置，环境变量 `OC_SHARED_SKILLS_DIR` 同名覆盖 |
 | `dshSkillsDir` | 自动识别 `DSH_HOME/skills` 或 Desktop `harness/skills` | 手动指定 DSH 用户技能目录位置 |
 | `skillsRank` | `700` | DSH 共享 provider 优先级数值（越大越靠后，越小越优先） |
 | `linkOpenCodeSkills` | 已废弃 | 1.11.0 早期曾用符号链接桥，正式版改为纯 `ctx.skill.transform` 接口注入，不再写链接 |
@@ -755,11 +755,11 @@ oc-memoir shared-skills --json     # JSON 输出
 
 ## 共享记忆目录与旧库迁移
 
-OpenCode 与 DSH（DeepSeek Harness）使用**同一套 Markdown 记忆册**。用户级共享记忆册默认放在用户主目录下（`~/memory`），与插件代码装在哪个目录无关：
+OpenCode 与 DSH（DeepSeek Harness）使用**同一套 Markdown 记忆册**。用户级共享记忆册默认放在用户主目录下（`~/.agents/memory`），与插件代码装在哪个目录无关：
 
-- 默认位置：`~/memory`（例如 `<user-home>\memory`），即用户主目录下直接建 `memory` 文件夹。设 `OPENCODE_CONFIG_DIR` 不会改变这个默认位置；只有旧库迁移来源仍取 `<OPENCODE_CONFIG_DIR>/memory`。
+- 默认位置：`~/.agents/memory`（例如 `<user-home>\memory`），即用户主目录下直接建 `memory` 文件夹。设 `OPENCODE_CONFIG_DIR` 不会改变这个默认位置；只有旧库迁移来源仍取 `<OPENCODE_CONFIG_DIR>/memory`。
 - 环境变量 `OC_MEMORY_SHARED_DIR` 可以强制指定共享目录（OpenCode 与 DSH 都会读它）。
-- 迁移兼容说明：迁移过渡期间曾用过 `~/.config/memory` 目录 junction 兜住缓存旧模块的进程；重启完成后该 junction 已清理，`~/.config` 下不再有任何 `memory` 目录或链接，唯一数据落点就是 `~/memory`。
+- 迁移兼容说明：迁移过渡期间曾用过 `~/.config/memory` 目录 junction 兜住缓存旧模块的进程；重启完成后该 junction 已清理，`~/.config` 下不再有任何 `memory` 目录或链接，唯一数据落点就是 `~/.agents/memory`。
 - 旧目录迁移：首次加载插件（OpenCode 或 DSH）、执行 `install.mjs` 或运行 `oc-memoir init` 时，如果 `<OpenCode配置目录>/memory`（旧位置）存在且新的共享目录还不存在，会自动把整个旧目录搬过去（包含子目录和 `.git`），日志会记录 `migrated memory book: ...`。如果新共享目录已经存在，则**保持两处原样、绝不覆盖**，避免误删任何一本记忆。设 `OC_MEMORY_MIGRATE=0` 或 `options.migrate: false` 可关闭自动迁移。只读查询命令（`doctor` / `audit` 等）不会搬动目录，未迁移时只读兜底读旧位置。
 - 项目级目录 `<project>/.opencode/memory` 仍受 `projectMemory` 作用域控制：默认 `auto`（当前项目有项目册就用项目册，否则用共享册）；如果你希望两个 Harness 在所有项目里都严格读写同一本共享册，设为 `projectMemory: "off"`。
 - 仓库里原先附带的示例 `memory/EXAMPLE.md` 已移到 `examples/EXAMPLE.md`，发布包与插件目录内不再带 `memory/` 子目录。
@@ -772,7 +772,7 @@ DSH 入口与 OpenCode 入口在同一个包里：`index.js` 默认导出同时�
 
 ```bash
 # web 等普通 profile（dsh plugin 会执行 pnpm add，并自动把声明了 dsh.bundle 的包加入 dsh.profile.bundles）
-dsh plugin --profile web add link:E:/path/to/oc-memoir
+dsh plugin --profile web add link:X:/path/to/oc-memoir
 ```
 
 DSH Desktop 与命令行 `dsh` 的默认 `DSH_HOME` **不一样**：
@@ -787,7 +787,7 @@ DSH 侧实现了：
 - **自动召回**：监听 `agent/pre-step`（waterfall），只在领到了真实用户消息（`source.kind === "user"`）且未命中去重时，把症状召回 / 提及召回 / 关联召回拼成一条 `<system-reminder>` 上下文消息追加到 `decision.messages` 末尾，不修改原始用户消息；工具续步不会重复刷屏。
 - **斜杠命令**：`/mem-*` 走 OpenCode 的 `ctx.command` / `ctx.session` 接口（调用 CLI 时会显式带上当前 `bookDir` 的 `--book` 参数），DSH 侧不注册这组斜杠命令，改用 `memory_status`、`memory_search` 工具或 `oc-memoir` CLI。
 
-DSH bundle config（在 profile 的 `cordis.patch.yml` 覆盖 `id: oc-memoir` 那一项的 `config`）支持：`bookDir`、`projectMemory`（推荐双 Harness 共用同一本时设为 `"off"`）、`autoInit`、`migrate`、`rulesFile`、`maxEntries`、`maxChars`、`indexChars`、`injectProtocol`、`injectIndex`、`enabled`、`strict`、`logFile`，以及 `OC_MEMORY_*` 环境变量。共享目录默认就是 `~/memory`，两个 Harness 不需要各自配 `bookDir`。
+DSH bundle config（在 profile 的 `cordis.patch.yml` 覆盖 `id: oc-memoir` 那一项的 `config`）支持：`bookDir`、`projectMemory`（推荐双 Harness 共用同一本时设为 `"off"`）、`autoInit`、`migrate`、`rulesFile`、`maxEntries`、`maxChars`、`indexChars`、`injectProtocol`、`injectIndex`、`enabled`、`strict`、`logFile`，以及 `OC_MEMORY_*` 环境变量。共享目录默认就是 `~/.agents/memory`，两个 Harness 不需要各自配 `bookDir`。
 
 ---
 

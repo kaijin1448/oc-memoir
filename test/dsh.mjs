@@ -87,13 +87,13 @@ try {
   process.env.OC_MEMORY_LOG = path.join(TMP, "dsh.log");
 
   // ---- 1) 共享路径规则：与插件安装位置无关，在 OpenCode 配置目录上一层 ----
-  const expectedShared = path.join(TMP, "memory");
+  const expectedShared = path.join(TMP, ".agents", "memory");
   check("插件默认导出含 apply 以兼容 Cordis unwrapExports", (await import("../index.js")).default.apply === apply && (await import("../index.js")).default.id === "oc-memoir");
   check("name/inject 导出正确", name === "oc-memoir" && inject.includes("tools"));
-  check("默认共享目录 = ~/memory（用户主目录下的 memory）", sharedMemoryDir() === expectedShared, sharedMemoryDir());
+  check("默认共享目录 = ~/.agents/memory", sharedMemoryDir() === expectedShared, sharedMemoryDir());
   check("openCodeConfigDir 默认 = ~/.config/opencode", openCodeConfigDir() === path.join(TMP, ".config", "opencode"));
   process.env.OPENCODE_CONFIG_DIR = path.join(TMP, "custom-oc", "cfg");
-  check("OPENCODE_CONFIG_DIR 只改旧库位置，不改默认 ~/memory",
+  check("OPENCODE_CONFIG_DIR 只改旧库位置，不改默认 ~/.agents/memory",
     legacyOpenCodeMemoryDir() === path.join(TMP, "custom-oc", "cfg", "memory") && sharedMemoryDir() === expectedShared);
   delete process.env.OPENCODE_CONFIG_DIR;
   process.env.OC_MEMORY_SHARED_DIR = path.join(TMP, "forced-shared");

@@ -22,7 +22,7 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "ocmr-scope-"));
 const projDir = path.join(TMP, "proj");
 const projBook = path.join(projDir, ".opencode", "memory");
 const homeDir = path.join(TMP, "home");
-const homeBook = path.join(homeDir, "memory");
+const homeBook = path.join(homeDir, ".agents", "memory");
 scaffold(projBook);
 scaffold(homeBook);
 

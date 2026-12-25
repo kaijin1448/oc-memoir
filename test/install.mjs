@@ -79,29 +79,29 @@ check(
   "--dry-run 后 plugins/ 下没有 oc-memoir.js",
   !fs.existsSync(path.join(CFG2, "plugins", "oc-memoir.js")),
 );
-check("--dry-run 也不初始化记忆册", !fs.existsSync(path.join(path.dirname(CFG2), "memory", "MEMORY.md")));
+check("--dry-run 也不初始化记忆册", !fs.existsSync(path.join(path.dirname(CFG2), ".agents", "memory", "MEMORY.md")));
 
 // ---------- 4：记忆册默认按需初始化 / --no-init 跳过 ----------
 check(
-  "默认安装建出 ~/memory/MEMORY.md（测试内 HOME 已隔离到临时目录）",
-  fs.existsSync(path.join(path.dirname(CFG1), "memory", "MEMORY.md")),
+  "默认安装建出 ~/.agents/memory/MEMORY.md（测试内 HOME 已隔离到临时目录）",
+  fs.existsSync(path.join(path.dirname(CFG1), ".agents", "memory", "MEMORY.md")),
 );
 const CFG3 = path.join(TMP, "no-init", "cfg3");
 const rn = runInstaller(CFG3, ["--no-init"]);
 check("--no-init 退出码 0", rn.ok, rn.stderr.trim().slice(0, 200));
 check(
   "--no-init 不建记忆册",
-  !fs.existsSync(path.join(path.dirname(CFG3), "memory", "MEMORY.md")) &&
-    !fs.existsSync(path.join(path.dirname(CFG3), "memory")),
+  !fs.existsSync(path.join(path.dirname(CFG3), ".agents", "memory", "MEMORY.md")) &&
+    !fs.existsSync(path.join(path.dirname(CFG3), ".agents", "memory")),
 );
 // 已存在时不覆盖
-const firstMem = fs.readFileSync(path.join(path.dirname(CFG1), "memory", "MEMORY.md"), "utf8");
-fs.writeFileSync(path.join(path.dirname(CFG1), "memory", "MEMORY.md"), firstMem + "\n<!-- 用户自己加的 -->\n");
+const firstMem = fs.readFileSync(path.join(path.dirname(CFG1), ".agents", "memory", "MEMORY.md"), "utf8");
+fs.writeFileSync(path.join(path.dirname(CFG1), ".agents", "memory", "MEMORY.md"), firstMem + "\n<!-- 用户自己加的 -->\n");
 const rKeep = runInstaller(CFG1);
 check(
   "记忆册已存在时保持原样（用户注释还在）",
   rKeep.ok &&
-    fs.readFileSync(path.join(path.dirname(CFG1), "memory", "MEMORY.md"), "utf8").includes("用户自己加的") &&
+    fs.readFileSync(path.join(path.dirname(CFG1), ".agents", "memory", "MEMORY.md"), "utf8").includes("用户自己加的") &&
     /保持原样/.test(rKeep.stdout),
 );
 
@@ -113,7 +113,7 @@ check("--book 退出码 0", rb.ok, rb.stderr.trim().slice(0, 200));
 check("--book 在指定位置建出 MEMORY.md", fs.existsSync(path.join(customBook, "MEMORY.md")));
 check(
   "--book 不改默认共享记忆册",
-  fs.readFileSync(path.join(TMP, "memory", "MEMORY.md"), "utf8").includes("用户自己加的"),
+  fs.readFileSync(path.join(TMP, ".agents", "memory", "MEMORY.md"), "utf8").includes("用户自己加的"),
   customBook,
 );
 const rbEq = runInstaller(CFG4, [`--book=${customBook}`]);
@@ -129,8 +129,8 @@ fs.writeFileSync(path.join(CFG5, "memory", "ref", "X-1.md"), "legacy body");
 const rmig = runInstaller(CFG5);
 check("安装器迁移旧记忆册退出码 0", rmig.ok, rmig.stderr.trim().slice(0, 200));
 check("旧 configDir/memory 自动迁移到上一层",
-  fs.existsSync(path.join(MIG_ROOT, "memory", "MEMORY.md")) &&
-  fs.readFileSync(path.join(MIG_ROOT, "memory", "ref", "X-1.md"), "utf8") === "legacy body" &&
+  fs.existsSync(path.join(MIG_ROOT, ".agents", "memory", "MEMORY.md")) &&
+  fs.readFileSync(path.join(MIG_ROOT, ".agents", "memory", "ref", "X-1.md"), "utf8") === "legacy body" &&
   !fs.existsSync(path.join(CFG5, "memory")) &&
   /migrated memory book/.test(rmig.stdout));
 

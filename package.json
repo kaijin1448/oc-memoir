@@ -1,6 +1,6 @@
 {
   "name": "oc-memoir",
-  "version": "1.11.1",
+  "version": "1.11.2",
   "type": "module",
   "description": "A shared local Markdown memory system for OpenCode and DeepSeek Harness: two-layer recall, search receipts, supersede chains, auto recall rules, doctor and HTML view — zero dependencies, git-friendly.",
   "keywords": [

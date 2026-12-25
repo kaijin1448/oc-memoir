@@ -11,6 +11,8 @@ import {
   sharedAgentsSectionText,
   attachOpenCodeSharedAgents,
   SHARED_AGENTS_KEY,
+  isNativeDshGlobalAgents,
+  dshAgentsHomeDir,
 } from "../lib/agents-bridge.js";
 import { initBook } from "../lib/init.js";
 
@@ -114,6 +116,40 @@ try {
     check("DSH 注册 oc-memoir:shared-agents section 且动态读取正文", !!sec && sec.order === 8700 && sec.text({}) === "DSH共享内容v1");
     fs.writeFileSync(p.sharedFile, "DSH共享内容v2");
     check("DSH section.text 每次现读共享文件（无需重启）", sec.text({}) === "DSH共享内容v2" && decoyIntact(p));
+  }
+
+  // 4b. 默认共享文件在 ~/.agents/AGENTS.md（原生路径时 DSH 跳过重复 section）
+  {
+    const homeTmp = path.join(TMP, "fake-home");
+    fs.mkdirSync(homeTmp, { recursive: true });
+    const savedHome = process.env.USERPROFILE, savedHomePosix = process.env.HOME;
+    process.env.USERPROFILE = homeTmp; process.env.HOME = homeTmp;
+    try {
+      const defFile = sharedAgentsFilePath({});
+      const expectNative = defFile === path.join(homeTmp, ".agents", "AGENTS.md") && isNativeDshGlobalAgents({ dshAgentsHome: path.join(homeTmp, ".agents") });
+      const customFile = path.join(homeTmp, "custom-shared.md");
+      const notNative = !isNativeDshGlobalAgents({ sharedAgentsFile: customFile, dshAgentsHome: path.join(homeTmp, ".agents") });
+      check("默认共享文件 = ~/.agents/AGENTS.md，原生路径识别准确且自定义路径走注入", expectNative && notNative, defFile);
+
+      // DSH apply with default native path (override via HOME) -> section not duplicated
+      const sections = [];
+      const mockCtx = {
+        get(key) {
+          if (key === "systemPrompt") return { section: (s) => { sections.push(s); return () => {}; } };
+          if (key === "tools") return { register: () => () => {} };
+          return undefined;
+        },
+        effect(fn) { fn(); }, on() {}, logger: { info() {}, warn() {} },
+      };
+      const { apply } = await import(pathToFileURL(path.resolve("lib/dsh.js")).href + "?native=" + Date.now());
+      const bookDir = path.join(homeTmp, ".agents", "memory");
+      apply(mockCtx, { bookDir, projectMemory: "off", autoInit: false, sharedSkills: false, dshAgentsHome: path.join(homeTmp, ".agents") });
+      check("共享文件位于 DSH 原生 ~/.agents/AGENTS.md 时 DSH 不再重复挂 section",
+        !sections.some((s) => s.name === "oc-memoir:shared-agents") && fs.existsSync(path.join(homeTmp, ".agents", "AGENTS.md")));
+    } finally {
+      if (savedHome === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = savedHome;
+      if (savedHomePosix === undefined) delete process.env.HOME; else process.env.HOME = savedHomePosix;
+    }
   }
 
   // 5. 完整 OpenCode setup 端到端接线（独立于 bookDir/disabled）

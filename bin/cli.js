@@ -28,11 +28,11 @@ import { loadIndex } from "../lib/index.js";
 import { backup as doBackup, verify as verifyBackup, restore as restoreBackup, defaultOutDir } from "../lib/backup.js";
 import { dueCheck, consolidate as runConsolidate, THRESHOLD } from "../lib/consolidate.js";
 import { enrichFile, enrichStats, plan as planEnrich, runEnrich, showEnrich } from "../lib/enrich.js";
-import { defaultHome, legacyOpenCodeMemoryDir, migrateLegacyMemory, sharedMemoryDir, openCodeConfigDir } from "../lib/shared-memory.js";
+import { defaultHome, legacyOpenCodeMemoryDir, migrateLegacyMemory, previousSharedMemoryDir, sharedMemoryDir, openCodeConfigDir } from "../lib/shared-memory.js";
 import { listSkillItems, pruneLegacySkillLinks, sharedSkillsDir, openCodeSkillsDir, dshUserSkillsDir } from "../lib/skills-bridge.js";
-import { sharedAgentsFilePath, readSharedAgentsBody, ensureSharedAgentsFile } from "../lib/agents-bridge.js";
+import { sharedAgentsFilePath, readSharedAgentsBody, ensureSharedAgentsFile, isNativeDshGlobalAgents } from "../lib/agents-bridge.js";
 
-const VERSION = "1.11.1";
+const VERSION = "1.11.2";
 
 function parseArgs(argv) {
   const out = { _: [], json: false, stale: true };
@@ -70,6 +70,7 @@ function resolveBook(args) {
     process.env.OC_MEMORY_BOOK,
     path.join(process.cwd(), ".opencode", "memory"),
     sharedMemoryDir(homeDir()),
+    previousSharedMemoryDir(homeDir()), // 过渡只读兜底：上一版默认 ~/memory
     legacyOpenCodeMemoryDir(homeDir()), // 只读兜底：迁移尚未发生时也能查到旧册，绝不在 resolveBook 里搬目录
   ];
   for (const c of cands) {
@@ -1384,7 +1385,8 @@ function cmdSharedAgents(args) {
   let exists = false, bytes = 0;
   try { const st = fs.statSync(file); exists = st.isFile(); bytes = st.size; } catch { /* missing */ }
   const lines = [
-    "共享全局 AGENTS.md（单一共享文件注入 OpenCode 与 DSH；不改动任何原生 AGENTS.md）：",
+    "共享全局 AGENTS.md（不改动 OpenCode/DSH 原有独立全局文件）：",
+    "  DSH 加载方式： " + (isNativeDshGlobalAgents() ? "DSH 原生 user-global 直接读取（无需插件 section）" : "插件 systemPrompt.section 注入"),
     "  共享文件： " + file + (exists ? "（" + bytes + " 字节）" : "（尚未创建，运行插件或加 --create 自动创建模板）"),
     "  当前有效注入正文字数： " + body.length + "（HTML 注释不注入）",
     "  开关：sharedAgents=false 或环境变量 OC_SHARED_AGENTS=0 关闭；自定义路径用 sharedAgentsFile / OC_SHARED_AGENTS_FILE。",
@@ -1407,7 +1409,7 @@ function help() {
   oc-memoir view [--open] [--out <file>] [--chars <n>]  生成本地 HTML 视图
   oc-memoir audit [--json] [--ignore A-1,A-2]           一致性检查
   oc-memoir skills [list|promote|decay] [--apply]       经验卡长技能：草拟技能页 / 沉降
-  oc-memoir shared-skills                               查看共享技能库（~/skills）三源状态
+  oc-memoir shared-skills                               查看共享技能库（~/.agents/skills）三源状态
   oc-memoir shared-agents [--create]                         共享全局 AGENTS.md 状态与创建模板（不改原生文件）
         promote 追加 --all（不限条数）/ --limit <n>（只草拟前 n 条）
   oc-memoir why "<问题>" [--strict] [--limit <n>]       逐词解释一次检索：权重/回执/BM25/关联
@@ -1422,7 +1424,7 @@ function help() {
   oc-memoir help | --version
 
 通用选项：
-  --book <dir>   记忆册目录（默认 .opencode/memory → ~/memory）
+  --book <dir>   记忆册目录（默认 .opencode/memory → ~/.agents/memory）
   --db <file>    opencode 会话库（默认 ~/.local/share/opencode/opencode.db）
   --out <file>   报告写到文件        --json  输出 JSON
 

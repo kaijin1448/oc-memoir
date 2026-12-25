@@ -40,7 +40,7 @@ try {
   check("非 frontmatter 纯文档返回 undefined 不抛错", parseSkillDocument("# Readme\n没有元数据") === undefined);
 
   // 2) 默认共享目录
-  check("默认共享目录为 ~/skills", sharedSkillsDir({}, path.resolve("/tmp/home")).replace(/\\/g, "/").endsWith("/skills"));
+  check("默认共享目录为 ~/.agents/skills", sharedSkillsDir({}, path.resolve("/tmp/home")).replace(/\\/g, "/").endsWith("/.agents/skills"), sharedSkillsDir({}, path.resolve("/tmp/home")));
 
   const O = path.join(TMP, "oc-skills");
   const D = path.join(TMP, "dsh-skills");
