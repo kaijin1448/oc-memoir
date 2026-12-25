@@ -35,7 +35,7 @@ function makeOpts(sub, body) {
   fs.mkdirSync(path.dirname(decoyDsh), { recursive: true });
   fs.writeFileSync(decoyOc, "NATIVE_OC_KEEP_ME");
   fs.writeFileSync(decoyDsh, "NATIVE_DSH_KEEP_ME");
-  const opts = { sharedAgents: true, sharedAgentsFile: sharedFile, openCodeAgentsFile: decoyOc, dshAgentsFile: decoyDsh };
+  const opts = { sharedAgents: true, nativeAgentsLinks: false, skillsNativeLinks: false, sharedAgentsFile: sharedFile, openCodeAgentsFile: decoyOc, dshAgentsFile: decoyDsh };
   // 硬闸门：只允许落在 TMP 内
   if (!sharedAgentsFilePath(opts).startsWith(TMP)) throw new Error("TMP 闸门拦截");
   if (body !== undefined) {
@@ -111,7 +111,7 @@ try {
     };
     const { apply } = await import(pathToFileURL(path.resolve("lib/dsh.js")).href + "?sa=" + Date.now());
     // 上面表达式兼容 ESM 动态 import 路径
-    apply(mockCtx, { bookDir, projectMemory: "off", autoInit: false, sharedSkills: false, ...p.opts });
+    apply(mockCtx, { bookDir, projectMemory: "off", autoInit: false, nativeAgentsLinks: false, skillsNativeLinks: false, sharedSkills: false, ...p.opts });
     const sec = sections.find((s) => s.name === "oc-memoir:shared-agents");
     check("DSH 注册 oc-memoir:shared-agents section 且动态读取正文", !!sec && sec.order === 8700 && sec.text({}) === "DSH共享内容v1");
     fs.writeFileSync(p.sharedFile, "DSH共享内容v2");
@@ -143,7 +143,7 @@ try {
       };
       const { apply } = await import(pathToFileURL(path.resolve("lib/dsh.js")).href + "?native=" + Date.now());
       const bookDir = path.join(homeTmp, ".agents", "memory");
-      apply(mockCtx, { bookDir, projectMemory: "off", autoInit: false, sharedSkills: false, dshAgentsHome: path.join(homeTmp, ".agents") });
+      apply(mockCtx, { bookDir, projectMemory: "off", autoInit: false, nativeAgentsLinks: false, skillsNativeLinks: false, sharedSkills: false, dshAgentsHome: path.join(homeTmp, ".agents") });
       check("共享文件位于 DSH 原生 ~/.agents/AGENTS.md 时 DSH 不再重复挂 section",
         !sections.some((s) => s.name === "oc-memoir:shared-agents") && fs.existsSync(path.join(homeTmp, ".agents", "AGENTS.md")));
     } finally {

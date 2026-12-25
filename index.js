@@ -23,9 +23,11 @@ import { record as recordLesson, autoDraft, loadLessons } from "./lib/lessons.js
 import { initBook } from "./lib/init.js";
 import { registerCommands } from "./lib/commands.js";
 import { projectMemoryMode, resolveBookDir } from "./lib/scope.js";
-import { defaultHome, migrateLegacyMemory, sharedMemoryDir, openCodeConfigDir } from "./lib/shared-memory.js";
+import { defaultHome, legacyOpenCodeMemoryDir, previousSharedMemoryDir, sharedMemoryDir, openCodeConfigDir } from "./lib/shared-memory.js";
+import { runLegacyPathMigration, resolveMigratedBookOverride } from "./lib/path-migration.js";
 import { registerOpenCodeSkillsBridge } from "./lib/skills-bridge.js";
-import { attachOpenCodeSharedAgents } from "./lib/agents-bridge.js";
+import { attachOpenCodeSharedAgents, openCodeAgentsFile, sharedAgentsFilePath } from "./lib/agents-bridge.js";
+import { startAgentsHardlinkBridge, startSkillsJunctionBridge, isNativeAgentLinked } from "./lib/native-links.js";
 import { apply as dshApply, inject as dshInject, name as dshName } from "./lib/dsh.js";
 
 const CACHE_MS = 60_000;
@@ -79,12 +81,25 @@ const plugin = {
     // 作用域：auto（项目册优先）/ off（只用用户级）/ only（只认项目册）。
     // 显式配置优先：指了哪就是哪（哪怕还不存在），不再静默改用 home 那本书。
     const mode = projectMemoryMode(options);
-    const explicit = explicitBookTarget(options);
-    if (!explicit && mode !== "only") {
-      if (options.migrate !== false && !["0", "off", "false"].includes(String(process.env.OC_MEMORY_MIGRATE ?? "").toLowerCase())) {
-        migrateLegacyMemory({ home: defaultHome(), log });
-      }
+    const rawExplicit = explicitBookTarget(options);
+    let explicit = rawExplicit;
+    try {
+      const stdOld = [previousSharedMemoryDir(defaultHome()), legacyOpenCodeMemoryDir(defaultHome())].map((x) => path.resolve(x));
+      const isStdOldExplicit = rawExplicit && stdOld.includes(path.resolve(rawExplicit));
+      runLegacyPathMigration(
+        { ...options, skipMemory: (!!rawExplicit && !isStdOldExplicit) || mode === "only" },
+        { log },
+      );
+    } catch (e) {
+      log("path-migration-failed: " + ((e && e.message) || e));
     }
+    try {
+      const red = resolveMigratedBookOverride(explicit, { home: defaultHome() });
+      if (red.redirected) {
+        log("bookDir 指向已迁移的旧默认路径，已自动重定向到 " + red.dir + "（建议移除配置中的旧 bookDir）");
+        explicit = red.dir;
+      }
+    } catch { /* ignore */ }
     let bookDir = resolveBookDir({
       explicit,
       projectDir,
@@ -116,6 +131,13 @@ const plugin = {
       }
     }
 
+    let skillsJunctionBridge = null;
+    try {
+      skillsJunctionBridge = startSkillsJunctionBridge(options, log);
+    } catch (e) {
+      log("skills-junction-bridge-start-failed: " + ((e && e.message) || e));
+    }
+
     let skillsBridge = null;
     const skillsBridgeOff = options.sharedSkills === false || ["0", "off", "false"].includes(String(process.env.OC_SHARED_SKILLS ?? "").toLowerCase());
     if (!skillsBridgeOff) {
@@ -126,11 +148,26 @@ const plugin = {
       }
     }
 
-    let agentsBridge = null;
+    let agentsHardlinkBridge = null;
     try {
-      agentsBridge = attachOpenCodeSharedAgents(ctx, { options, log });
+      agentsHardlinkBridge = startAgentsHardlinkBridge(options, log);
     } catch (e) {
-      log("agents-bridge-start-failed: " + ((e && e.message) || e));
+      log("agents-hardlink-bridge-start-failed: " + ((e && e.message) || e));
+    }
+
+    let agentsBridge = null;
+    const ocAgentLinked = (() => {
+      try { return isNativeAgentLinked(openCodeAgentsFile(options), sharedAgentsFilePath(options)); } catch { return false; }
+    })();
+    if (ocAgentLinked) {
+      log("AGENTS.md served natively via hardlink to master (entry.put injection skipped)");
+      agentsBridge = { enabled: true, viaHardlink: true, dispose() {} };
+    } else {
+      try {
+        agentsBridge = attachOpenCodeSharedAgents(ctx, { options, log });
+      } catch (e) {
+        log("agents-bridge-start-failed: " + ((e && e.message) || e));
+      }
     }
 
     const rulesFile =
@@ -399,7 +436,9 @@ const plugin = {
 
     return () => {
       try { skillsBridge?.dispose?.(); } catch { /* ignore */ }
+      try { skillsJunctionBridge?.dispose?.(); } catch { /* ignore */ }
       try { agentsBridge?.dispose?.(); } catch { /* ignore */ }
+      try { agentsHardlinkBridge?.dispose?.(); } catch { /* ignore */ }
       log("plugin disposed");
     };
   },

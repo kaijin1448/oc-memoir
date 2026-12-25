@@ -11,7 +11,8 @@ import os from "node:os"
 import path from "node:path"
 import { execFileSync } from "node:child_process"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { migrateLegacyMemory, sharedMemoryDir } from "../lib/shared-memory.js"
+import { previousSharedMemoryDir, sharedMemoryDir } from "../lib/shared-memory.js"
+import { runLegacyPathMigration } from "../lib/path-migration.js"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PKG_ROOT = path.resolve(HERE, "..")
@@ -136,8 +137,20 @@ async function main() {
   )
   plan.push("自检：import 新文件，断言 default.setup 与 default.apply 是函数")
   plan.push(writePointer ? `CLI 指针：写入 ${pointerFile} → ${PKG_ROOT}` : "CLI 指针：已存在或不适用，保持原样")
-  if (!NO_INIT && !bookArg && fs.existsSync(path.join(configDir, "memory")) && !fs.existsSync(bookDir)) {
-    plan.push(`记忆册：迁移旧目录 ${path.join(configDir, "memory")} → ${bookDir}`)
+  const prevSharedDir = previousSharedMemoryDir(os.homedir())
+  const legacyMemDirsForInstall = [prevSharedDir, path.join(configDir, "memory")].filter(Boolean)
+  const pmPreview = runLegacyPathMigration(
+    { home: os.homedir(), legacyMemoryDirs: legacyMemDirsForInstall, skipMemory: !!bookArg || NO_INIT },
+    { dryRun: true, log: () => {} },
+  )
+  if (pmPreview.memory && (pmPreview.memory.changed || pmPreview.memory.wouldChange)) {
+    plan.push(`记忆册路径迁移（非覆盖合并） → ${bookDir}`)
+  }
+  if (pmPreview.skills && (pmPreview.skills.moved > 0 || pmPreview.skills.targetCreated)) {
+    plan.push(`共享技能：迁移/准备 ~/.agents/skills（非覆盖，拟移入 ${pmPreview.skills.moved || 0} 个真技能）`)
+  }
+  if (pmPreview.agentsFile && pmPreview.agentsFile.migrated) {
+    plan.push(`共享 AGENTS.md：迁移旧共享文件 → ${pmPreview.agentsFile.target}（${pmPreview.agentsFile.reason}）`)
   }
   if (NO_INIT) plan.push(`记忆册：跳过（--no-init）`)
   else
@@ -206,13 +219,15 @@ async function main() {
     fs.writeFileSync(pointerFile, PKG_ROOT + "\n", "utf8")
   }
 
-  if (!NO_INIT && !bookArg) {
-    migrateLegacyMemory({
-      home: os.homedir(),
-      target: bookDir,
-      legacy: path.join(configDir, "memory"),
-      log: (line) => console.log("  " + line),
-    });
+  try {
+    const homeDir = os.homedir()
+    const mr = runLegacyPathMigration(
+      { home: homeDir, legacyMemoryDirs: legacyMemDirsForInstall, skipMemory: !!bookArg || NO_INIT },
+      { log: (line) => console.log("  " + line) },
+    )
+    if (mr.skills && mr.skills.moved) console.log(`  共享技能：已迁移 ${mr.skills.moved} 个真技能 → ${mr.skills.target}`)
+  } catch (e) {
+    console.log("  路径迁移出现非致命异常（已跳过，不覆盖已有文件）：" + (e?.message ?? e))
   }
 
   // 记忆册：只在不存在 MEMORY.md 时按需初始化（复用 lib/init.js，不自己造目录结构）。

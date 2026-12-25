@@ -1,7 +1,7 @@
 // index.js
-import fs24 from "node:fs";
-import os7 from "node:os";
-import path24 from "node:path";
+import fs26 from "node:fs";
+import os8 from "node:os";
+import path26 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // lib/book.js
@@ -5075,6 +5075,10 @@ function migrateLegacyMemory({
   }
 }
 
+// lib/path-migration.js
+import fs23 from "node:fs";
+import path23 from "node:path";
+
 // lib/skills-bridge.js
 import fs21 from "node:fs";
 import path21 from "node:path";
@@ -5357,6 +5361,7 @@ function watchSkillSourceDirs(dirs, onChange, { debounceMs = 900, intervalMs = 6
       try {
         const w = fs21.watch(dir, { recursive: true }, () => schedule());
         w.on?.("error", () => {});
+        w.unref?.();
         watchers.push(w);
         watchedPaths.add(dir);
       } catch (e) {
@@ -5406,6 +5411,13 @@ function watchSkillSourceDirs(dirs, onChange, { debounceMs = 900, intervalMs = 6
 async function registerOpenCodeSkillsBridge(ctx, { options = {}, log = () => {} } = {}) {
   const sharedDir = sharedSkillsDir(options);
   const dshDir = dshUserSkillsDir(options);
+  try {
+    const ocDir = options.openCodeSkillsDir ? path21.resolve(expandHomeDir(options.openCodeSkillsDir)) : openCodeSkillsDir();
+    if (process.platform === "win32" ? fs21.realpathSync(ocDir).toLowerCase() === fs21.realpathSync(sharedDir).toLowerCase() : fs21.realpathSync(ocDir) === fs21.realpathSync(sharedDir)) {
+      log("shared skills served natively via junction to master (OpenCode transform skipped): " + sharedDir);
+      return { enabled: true, nativeJunction: true, added: 0, dispose: () => {} };
+    }
+  } catch {}
   const extraDirs = [sharedDir, dshDir];
   const result = { enabled: false, added: 0, dispose: () => {} };
   if (typeof ctx?.skill?.transform !== "function") {
@@ -5544,6 +5556,29 @@ var SHARED_AGENTS_TEMPLATE = [
   ""
 ].join(`
 `);
+function openCodeAgentsFile(options = {}) {
+  if (options.openCodeAgentsFile)
+    return path22.resolve(expandHomeDir(options.openCodeAgentsFile));
+  return path22.join(openCodeConfigDir(), "AGENTS.md");
+}
+function dshGlobalAgentsFile(options = {}) {
+  if (options.dshAgentsFile)
+    return path22.resolve(expandHomeDir(options.dshAgentsFile));
+  const home = defaultHome();
+  const appData = process.env.APPDATA || (home ? path22.join(home, "AppData", "Roaming") : "");
+  const desk = appData ? path22.join(appData, "dsh-desktop", "harness") : "";
+  const fromOpt = options.dshHome ? path22.resolve(expandHomeDir(options.dshHome)) : "";
+  const fromEnv = String(process.env.DSH_HOME || "").trim();
+  for (const base of [fromOpt, fromEnv ? path22.resolve(fromEnv) : "", desk]) {
+    if (base && fs22.existsSync(base) && fs22.statSync(base).isDirectory())
+      return path22.join(base, "AGENTS.md");
+  }
+  if (fromOpt)
+    return path22.join(fromOpt, "AGENTS.md");
+  if (fromEnv)
+    return path22.join(path22.resolve(fromEnv), "AGENTS.md");
+  return home ? path22.join(home, ".dsh", "AGENTS.md") : "";
+}
 function sharedAgentsFilePath(options = {}) {
   const custom = options.sharedAgentsFile || process.env.OC_SHARED_AGENTS_FILE || "";
   if (custom)
@@ -5653,28 +5688,910 @@ function sharedAgentsSectionText(config = {}) {
   return () => sharedAgentsEnabled(config) ? readSharedAgentsBody(config) : "";
 }
 
-// lib/dsh.js
-import fs23 from "node:fs";
+// lib/path-migration.js
+function offFlag2(v) {
+  return ["0", "off", "false"].includes(String(v ?? "").trim().toLowerCase());
+}
+function previousSharedSkillsDir(home = defaultHome()) {
+  return home ? path23.resolve(home, "skills") : "";
+}
+function legacySharedAgentsFile(home = defaultHome()) {
+  return home ? path23.join(home, ".config", "oc-memoir", "AGENTS.md") : "";
+}
+function isDirSafe(p) {
+  try {
+    return fs23.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+function isFileSafe(p) {
+  try {
+    return fs23.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+function readText(p) {
+  try {
+    return fs23.readFileSync(p, "utf8");
+  } catch {
+    return "";
+  }
+}
+function isPathInside(child, parent) {
+  if (!child || !parent)
+    return false;
+  const rel = path23.relative(path23.resolve(parent), path23.resolve(child));
+  return rel !== "" && !rel.startsWith("..") && !path23.isAbsolute(rel);
+}
+function removeIfEmptyDir(dir) {
+  try {
+    if (fs23.readdirSync(dir).length === 0)
+      fs23.rmdirSync(dir);
+  } catch {}
+}
+function moveFileSafe(src, dst, dryRun) {
+  if (dryRun)
+    return true;
+  fs23.mkdirSync(path23.dirname(dst), { recursive: true });
+  try {
+    fs23.renameSync(src, dst);
+    return true;
+  } catch {
+    try {
+      const size = fs23.statSync(src).size;
+      fs23.copyFileSync(src, dst);
+      if (fs23.statSync(dst).size !== size)
+        throw new Error("copy size mismatch");
+      fs23.unlinkSync(src);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+function uniqueArchivePath(targetDir, srcTag, rel) {
+  const baseName = "migrated-" + srcTag + "-" + rel.replace(/[\\/]/g, "__");
+  const dir = path23.join(targetDir, "archive");
+  let p = path23.join(dir, baseName);
+  let n = 1;
+  while (fs23.existsSync(p)) {
+    const bump = "migrated-" + srcTag + "-" + rel.replace(/[\\/]/g, "__") + "-" + ++n;
+    p = path23.join(dir, bump);
+  }
+  return p;
+}
+function mergeMemoryIntoExisting(sourceDir, targetDir, { dryRun = false, log = () => {} } = {}) {
+  const srcRoot = path23.resolve(sourceDir);
+  const dstRoot = path23.resolve(targetDir);
+  if (srcRoot === dstRoot || isPathInside(dstRoot, srcRoot) || isPathInside(srcRoot, dstRoot)) {
+    return { source: srcRoot, target: dstRoot, changed: false, skipped: "overlap-or-same" };
+  }
+  try {
+    if (fs23.lstatSync(srcRoot).isSymbolicLink())
+      return { source: srcRoot, target: dstRoot, changed: false, skipped: "source-is-symlink-junction" };
+  } catch {}
+  if (!isDirSafe(srcRoot))
+    return { source: srcRoot, target: dstRoot, changed: false, skipped: "source-missing" };
+  const run = () => {
+    const stats = { source: srcRoot, target: dstRoot, movedFiles: 0, dedupSkipped: 0, archivedConflicts: 0, rulesMerged: 0, leftoverDir: false };
+    const srcTag = (path23.basename(srcRoot) || "legacy").replace(/[^a-zA-Z0-9\u4e00-\u9fff_-]/g, "_").slice(0, 24);
+    const srcRulesFile = path23.join(srcRoot, "recall-rules.json");
+    const dstRulesFile = path23.join(dstRoot, "recall-rules.json");
+    if (isFileSafe(srcRulesFile)) {
+      let srcObj = null, dstObj = null;
+      try {
+        srcObj = JSON.parse(fs23.readFileSync(srcRulesFile, "utf8"));
+      } catch {
+        srcObj = null;
+      }
+      try {
+        dstObj = isFileSafe(dstRulesFile) ? JSON.parse(fs23.readFileSync(dstRulesFile, "utf8")) : null;
+      } catch {
+        dstObj = null;
+      }
+      if (srcObj && Array.isArray(srcObj.rules)) {
+        const baseRules = dstObj && Array.isArray(dstObj.rules) ? [...dstObj.rules] : [];
+        const idsSet = new Set;
+        for (const r of baseRules)
+          for (const id of r && r.ids || [])
+            idsSet.add(id);
+        const addedRules = [];
+        for (const r of srcObj.rules) {
+          if (!r || !Array.isArray(r.ids))
+            continue;
+          const freshIds = r.ids.filter((id) => !idsSet.has(id));
+          for (const id of freshIds)
+            idsSet.add(id);
+          if (freshIds.length)
+            addedRules.push({ ...r, ids: freshIds });
+        }
+        if (addedRules.length) {
+          stats.rulesMerged = addedRules.length;
+          if (!dryRun) {
+            const mergedObj = { ...dstObj || { enabled: true, maxEntries: 2, maxChars: 600 }, rules: [...baseRules, ...addedRules] };
+            atomicWriteFileSync(dstRulesFile, JSON.stringify(mergedObj, null, 2) + `
+`);
+          }
+        }
+        if (!dryRun) {
+          try {
+            const verifyObj = JSON.parse(fs23.readFileSync(dstRulesFile, "utf8"));
+            const verifyIds = new Set((verifyObj.rules || []).flatMap((r) => r && r.ids || []));
+            const allSrcIds = srcObj.rules.flatMap((r) => r && r.ids || []);
+            if (allSrcIds.every((id) => verifyIds.has(id)))
+              fs23.unlinkSync(srcRulesFile);
+          } catch {}
+        }
+      }
+    }
+    const allFiles = [];
+    (function walk(d, relBase) {
+      let entries = [];
+      try {
+        entries = fs23.readdirSync(d, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        if (e.name.startsWith(".") || e.name === "node_modules" || e.name === "recall-rules.json")
+          continue;
+        const full = path23.join(d, e.name);
+        const rel = relBase ? relBase + "/" + e.name : e.name;
+        if (e.isDirectory())
+          walk(full, rel);
+        else if (e.isFile())
+          allFiles.push({ full, rel });
+      }
+    })(srcRoot, "");
+    for (const item of allFiles) {
+      const dstFile = path23.join(dstRoot, item.rel);
+      if (!isFileSafe(dstFile)) {
+        if (moveFileSafe(item.full, dstFile, dryRun))
+          stats.movedFiles++;
+      } else {
+        const srcBytes = fs23.readFileSync(item.full);
+        const dstBytes = fs23.readFileSync(dstFile);
+        if (srcBytes.equals(dstBytes)) {
+          if (!dryRun) {
+            try {
+              fs23.unlinkSync(item.full);
+            } catch {}
+          }
+          stats.dedupSkipped++;
+        } else {
+          const archDir = path23.join(dstRoot, "archive");
+          let alreadyArchived = false;
+          try {
+            for (const f of fs23.readdirSync(archDir)) {
+              if (!f.startsWith("migrated-"))
+                continue;
+              if (fs23.readFileSync(path23.join(archDir, f)).equals(srcBytes)) {
+                alreadyArchived = true;
+                break;
+              }
+            }
+          } catch {}
+          if (alreadyArchived) {
+            if (!dryRun) {
+              try {
+                fs23.unlinkSync(item.full);
+              } catch {}
+            }
+            stats.dedupSkipped++;
+          } else {
+            const archFile = uniqueArchivePath(dstRoot, srcTag, item.rel);
+            if (moveFileSafe(item.full, archFile, dryRun))
+              stats.archivedConflicts++;
+          }
+        }
+      }
+    }
+    (function cleanEmpty(d, dep) {
+      if (dep > 6)
+        return;
+      for (const e of lsDirsSafe(d))
+        cleanEmpty(path23.join(d, e), dep + 1);
+      if (path23.resolve(d) !== srcRoot)
+        removeIfEmptyDir(d);
+    })(srcRoot, 0);
+    if (!dryRun)
+      removeIfEmptyDir(srcRoot);
+    stats.leftoverDir = fs23.existsSync(srcRoot);
+    stats.changed = stats.movedFiles + stats.archivedConflicts + stats.rulesMerged + stats.dedupSkipped > 0;
+    if (stats.changed) {
+      log("memory merged (non-overwrite): " + srcRoot + " -> " + dstRoot + " moved=" + stats.movedFiles + " archivedConflicts=" + stats.archivedConflicts + " rulesMerged=" + stats.rulesMerged + " dedup=" + stats.dedupSkipped);
+    }
+    return stats;
+  };
+  if (dryRun)
+    return run();
+  return withBookLock(dstRoot, run);
+}
+function lsDirsSafe(d) {
+  try {
+    return fs23.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  } catch {
+    return [];
+  }
+}
+function isRealSkillEntry(full, name) {
+  let st;
+  try {
+    st = fs23.statSync(full);
+  } catch {
+    return false;
+  }
+  let file = "";
+  if (st.isDirectory()) {
+    file = path23.join(full, "SKILL.md");
+  } else if (st.isFile() && name.toLowerCase().endsWith(".md")) {
+    file = full;
+  } else
+    return false;
+  if (!isFileSafe(file))
+    return false;
+  const doc = parseSkillDocument(readText(file));
+  return !!(doc && doc.name && doc.description);
+}
+function migrateLegacySkills({ source, target, dryRun = false, log = () => {} }) {
+  const src = path23.resolve(source);
+  const dst = path23.resolve(target);
+  const targetExistedBefore = isDirSafe(dst);
+  const result = { source: src, target: dst, targetCreated: false, moved: 0, movedNames: [], skippedExisting: 0, skippedExistingNames: [], leftoverDir: false };
+  if (src === dst || isPathInside(dst, src) || isPathInside(src, dst)) {
+    result.skipped = "overlap-or-same";
+    return result;
+  }
+  try {
+    if (fs23.lstatSync(src).isSymbolicLink()) {
+      result.skipped = "source-is-symlink-junction";
+      return result;
+    }
+  } catch {}
+  if (!dryRun)
+    fs23.mkdirSync(dst, { recursive: true });
+  result.targetCreated = !targetExistedBefore && !dryRun;
+  if (!isDirSafe(src)) {
+    result.skipped = "source-missing";
+    return result;
+  }
+  let entries = [];
+  try {
+    entries = fs23.readdirSync(src);
+  } catch {
+    result.skipped = "unreadable";
+    return result;
+  }
+  for (const name of entries) {
+    if (name.startsWith(".") || name === "node_modules")
+      continue;
+    const from = path23.join(src, name);
+    if (!isRealSkillEntry(from, name))
+      continue;
+    const to = path23.join(dst, name);
+    if (fs23.existsSync(to)) {
+      result.skippedExisting++;
+      result.skippedExistingNames.push(name);
+      continue;
+    }
+    if (!dryRun) {
+      fs23.mkdirSync(path23.dirname(to), { recursive: true });
+      try {
+        fs23.renameSync(from, to);
+      } catch {
+        fs23.cpSync(from, to, { recursive: true, errorOnExist: true, force: false });
+        if (isDirSafe(to))
+          fs23.rmSync(from, { recursive: true, force: true });
+        else
+          fs23.unlinkSync(from);
+      }
+    }
+    result.moved++;
+    result.movedNames.push(name);
+  }
+  if (!dryRun)
+    removeIfEmptyDir(src);
+  result.leftoverDir = fs23.existsSync(src);
+  result.changed = result.moved > 0 || result.targetCreated && !dryRun;
+  if (result.moved)
+    log("skills migrated (non-overwrite): " + src + " -> " + dst + " moved=" + result.moved + " skippedExisting=" + result.skippedExisting);
+  return result;
+}
+function migrateLegacySharedAgentsFile({ source, target, dryRun = false, log = () => {} }) {
+  const src = path23.resolve(source);
+  const dst = path23.resolve(target);
+  const result = { source: src, target: dst, migrated: false, reason: "" };
+  if (src === dst) {
+    result.reason = "same-file";
+    return result;
+  }
+  if (!isFileSafe(src)) {
+    result.reason = "source-missing";
+    return result;
+  }
+  if (src === path23.resolve(path23.join(process.env.OPENCODE_CONFIG_DIR || path23.join(defaultHome(), ".config", "opencode"), "AGENTS.md"))) {
+    result.reason = "refuse-native-opencode-file";
+    return result;
+  }
+  if (!isFileSafe(dst)) {
+    result.migrated = moveFileSafe(src, dst, dryRun);
+    result.reason = result.migrated ? "moved" : "move-failed";
+    if (result.migrated)
+      log("shared AGENTS.md migrated: " + src + " -> " + dst);
+    return result;
+  }
+  const srcBody = readSharedAgentsBody({ sharedAgentsFile: src });
+  const dstText = readText(dst);
+  if (!srcBody) {
+    if (!dryRun)
+      fs23.unlinkSync(src);
+    result.migrated = true;
+    result.reason = "empty-source-removed";
+    return result;
+  }
+  if (dstText.includes(srcBody)) {
+    if (!dryRun)
+      fs23.unlinkSync(src);
+    result.migrated = true;
+    result.reason = "already-contained-source-removed";
+    return result;
+  }
+  if (!dryRun) {
+    atomicWriteFileSync(dst, dstText.replace(/\s+$/, "") + `
+
+` + srcBody + `
+`);
+  }
+  const verifyOk = dryRun || readSharedAgentsBody({ sharedAgentsFile: dst }).includes(srcBody);
+  if (verifyOk) {
+    if (!dryRun)
+      fs23.unlinkSync(src);
+    result.migrated = true;
+    result.reason = "appended-non-overwrite";
+    log("shared AGENTS.md merged into existing target (non-overwrite): " + src + " -> " + dst);
+  } else {
+    result.reason = "verify-failed-source-kept";
+  }
+  return result;
+}
+function runLegacyPathMigration(options = {}, { dryRun = false, log = () => {} } = {}) {
+  options = options || {};
+  const home = options.home || defaultHome();
+  const migrateEnabled = options.migrate !== false && !offFlag2(process.env.OC_MEMORY_MIGRATE);
+  const targetBook = sharedMemoryDir(home);
+  const targetSkills = sharedSkillsDir(options, home);
+  const targetAgents = sharedAgentsFilePath(options);
+  const report = { dryRun, changed: false, wouldChange: false, memory: null, skills: null, agentsFile: null };
+  if (!options.skipMemory) {
+    const candidatesRaw = options.legacyMemoryDirs ? options.legacyMemoryDirs : [previousSharedMemoryDir(home), legacyOpenCodeMemoryDir(home), ...Array.isArray(options.extraLegacyMemoryDirs) ? options.extraLegacyMemoryDirs : []];
+    const candidates = candidatesRaw.filter(Boolean).map((p) => path23.resolve(expandHomeDir(String(p), home)));
+    if (migrateEnabled) {
+      const existingSources = candidates.filter((c) => {
+        try {
+          return fs23.lstatSync(c).isDirectory() && !fs23.lstatSync(c).isSymbolicLink();
+        } catch {
+          return false;
+        }
+      }).filter((c) => c !== targetBook && !isPathInside(c, targetBook) && !isPathInside(targetBook, c));
+      if (!fs23.existsSync(targetBook) && existingSources.length) {
+        if (dryRun) {
+          report.memory = { migrated: false, wouldChange: true, changed: false, action: "would-move-dir", reason: "would-move-dir", target: targetBook, legacy: existingSources[0] };
+        } else {
+          const m = migrateLegacyMemory({ home, target: targetBook, legacy: existingSources, log });
+          report.memory = { ...m, action: m.migrated ? "moved-dir" : m.reason, changed: !!m.migrated, wouldChange: !!m.migrated };
+        }
+      } else if (fs23.existsSync(targetBook) && existingSources.length) {
+        const merges = existingSources.map((src) => mergeMemoryIntoExisting(src, targetBook, { dryRun, log }));
+        const changed = merges.some((m) => m.changed);
+        report.memory = { reason: "merged-existing-target", target: targetBook, changed: changed && !dryRun, wouldChange: changed, merges };
+      } else {
+        report.memory = { reason: "no-legacy-source", target: targetBook, changed: false, wouldChange: false };
+      }
+    } else {
+      report.memory = { reason: "migrate-disabled", target: targetBook, changed: false, wouldChange: false };
+    }
+  } else {
+    report.memory = { reason: "memory-skipped", target: targetBook, changed: false, wouldChange: false };
+  }
+  if (migrateEnabled) {
+    const legacySkills = options.legacySkillsDir ? path23.resolve(expandHomeDir(options.legacySkillsDir, home)) : previousSharedSkillsDir(home);
+    report.skills = migrateLegacySkills({ source: legacySkills, target: targetSkills, dryRun, log });
+  } else {
+    if (!dryRun)
+      fs23.mkdirSync(targetSkills, { recursive: true });
+    report.skills = { target: targetSkills, moved: 0, skippedExisting: 0, targetCreated: !dryRun, reason: "migrate-disabled" };
+  }
+  if (migrateEnabled) {
+    const legacyAgents = options.legacyAgentsFile ? path23.resolve(expandHomeDir(options.legacyAgentsFile, home)) : legacySharedAgentsFile(home);
+    const nativeOcFile = path23.resolve(path23.join(openCodeConfigDir(home), "AGENTS.md"));
+    if (legacyAgents !== nativeOcFile) {
+      report.agentsFile = migrateLegacySharedAgentsFile({ source: legacyAgents, target: targetAgents, dryRun, log });
+    } else {
+      report.agentsFile = { source: legacyAgents, target: targetAgents, migrated: false, reason: "refuse-native-opencode-file" };
+    }
+  } else {
+    report.agentsFile = { target: targetAgents, migrated: false, reason: "migrate-disabled" };
+  }
+  if (!dryRun && !fs23.existsSync(targetAgents)) {
+    try {
+      ensureSharedAgentsFile({ sharedAgentsFile: targetAgents });
+    } catch (e) {
+      log("shared AGENTS.md template create skipped: " + (e?.message || e));
+    }
+  }
+  const memoryChanged = report.memory && (report.memory.changed || report.memory.wouldChange);
+  const skillsChanged = report.skills && (report.skills.moved > 0 || report.skills.changed || report.skills.targetCreated);
+  const agentsChanged = report.agentsFile && report.agentsFile.migrated;
+  report.wouldChange = !!(memoryChanged || skillsChanged || agentsChanged);
+  report.changed = dryRun ? false : report.wouldChange;
+  return report;
+}
+function resolveMigratedBookOverride(explicitPath, { home = defaultHome() } = {}) {
+  if (!explicitPath)
+    return { dir: "", redirected: false };
+  const ex = path23.resolve(expandHomeDir(String(explicitPath), home));
+  if (fs23.existsSync(ex))
+    return { dir: ex, redirected: false };
+  const oldDefaults = [previousSharedMemoryDir(home), legacyOpenCodeMemoryDir(home)].map((p) => path23.resolve(p));
+  const target = sharedMemoryDir(home);
+  if (oldDefaults.includes(ex) && target && isDirSafe(target)) {
+    return { dir: target, redirected: true };
+  }
+  return { dir: ex, redirected: false };
+}
+
+// lib/native-links.js
+import fs24 from "node:fs";
+import path24 from "node:path";
+import crypto5 from "node:crypto";
 import os6 from "node:os";
-import path23 from "node:path";
+function isFile3(p) {
+  try {
+    return fs24.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+function isDir3(p) {
+  try {
+    return fs24.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+function shaOfText(t) {
+  return crypto5.createHash("sha256").update(t, "utf8").digest("hex");
+}
+function ocSkillsDirOf(options = {}) {
+  if (options.openCodeSkillsDir)
+    return path24.resolve(expandHomeDir(options.openCodeSkillsDir));
+  return openCodeSkillsDir();
+}
+function isPathInside2(child, parent) {
+  const rel = path24.relative(path24.resolve(parent), path24.resolve(child));
+  return rel !== "" && !rel.startsWith("..") && !path24.isAbsolute(rel);
+}
+function samePathLoose(a, b) {
+  const ra = path24.resolve(a), rb = path24.resolve(b);
+  return process.platform === "win32" ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+function linkBackupDir(options = {}) {
+  const custom = options.linkBackupDir || process.env.OC_LINK_BACKUP_DIR || "";
+  if (custom)
+    return path24.resolve(expandHomeDir(custom));
+  const home = defaultHome() || os6.homedir();
+  return path24.join(home, ".local", "share", "oc-memoir-link-backups");
+}
+function uniquePath(dir, base) {
+  fs24.mkdirSync(dir, { recursive: true });
+  let p = path24.join(dir, base);
+  let n = 1;
+  while (fs24.existsSync(p)) {
+    const ext = path24.extname(base);
+    const stem = ext ? base.slice(0, -ext.length) : base;
+    p = path24.join(dir, stem + "-" + ++n + ext);
+  }
+  return p;
+}
+function backupCopyOfFile(file, label, options) {
+  if (!isFile3(file))
+    return "";
+  try {
+    const buf = fs24.readFileSync(file);
+    const dir = path24.join(linkBackupDir(options), "files");
+    const dst = uniquePath(dir, label + "-" + path24.basename(file));
+    fs24.writeFileSync(dst, buf);
+    return dst;
+  } catch {
+    return "";
+  }
+}
+function statIdentity(file) {
+  try {
+    const st = fs24.statSync(file);
+    return { dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs };
+  } catch {
+    return null;
+  }
+}
+function isNativeAgentLinked(nativePath, masterPath) {
+  const a = statIdentity(masterPath);
+  const b = statIdentity(nativePath);
+  if (!a || !b || !a.ino || !b.ino)
+    return false;
+  return a.ino === b.ino && a.dev === b.dev;
+}
+function atomicHardlinkToMaster(master, targetPath) {
+  const dir = path24.dirname(targetPath);
+  fs24.mkdirSync(dir, { recursive: true });
+  const tmpLink = path24.join(dir, "." + path24.basename(targetPath) + ".lnk-" + process.pid + "-" + Date.now() + "-" + Math.floor(Math.random() * 1e6));
+  try {
+    if (fs24.existsSync(tmpLink))
+      fs24.unlinkSync(tmpLink);
+  } catch {}
+  fs24.linkSync(master, tmpLink);
+  try {
+    fs24.renameSync(tmpLink, targetPath);
+  } catch {
+    try {
+      fs24.unlinkSync(targetPath);
+    } catch {}
+    fs24.renameSync(tmpLink, targetPath);
+  } finally {
+    try {
+      if (fs24.existsSync(tmpLink))
+        fs24.unlinkSync(tmpLink);
+    } catch {}
+  }
+}
+function ensureAgentsHardlinks({ options = {}, log = () => {} } = {}) {
+  const master = path24.resolve(sharedAgentsFilePath(options));
+  const natives = [...new Set([openCodeAgentsFileCompat(options), dshNativeAgentsCompat(options)].filter(Boolean).map((p) => path24.resolve(p)))].filter((p) => p !== master);
+  const lockDir = path24.join(linkBackupDir(options), ".state");
+  fs24.mkdirSync(path24.dirname(master), { recursive: true });
+  fs24.mkdirSync(lockDir, { recursive: true });
+  return withFileLock(path24.join(lockDir, "agents-hardlink.lock"), () => {
+    let masterText = isFile3(master) ? fs24.readFileSync(master, "utf8") : null;
+    const masterBody = readSharedAgentsBody({ sharedAgentsFile: master });
+    if (masterText === null || !masterBody) {
+      if (options.seedFromNatives !== false) {
+        const parts = [];
+        const seenSha = new Set;
+        for (const n of natives) {
+          if (!isFile3(n) || isNativeAgentLinked(n, master))
+            continue;
+          const t = fs24.readFileSync(n, "utf8").trim();
+          if (!t)
+            continue;
+          const h = shaOfText(t);
+          if (!seenSha.has(h)) {
+            seenSha.add(h);
+            parts.push(t);
+          }
+        }
+        if (parts.length) {
+          atomicWriteText(master, parts.join(`
+
+---
+
+`) + `
+`);
+          masterText = fs24.readFileSync(master, "utf8");
+          log("agents hardlink master seeded from native files: chars=" + masterText.length);
+        }
+      }
+      if (masterText === null) {
+        ensureSharedAgentsFile({ sharedAgentsFile: master });
+        masterText = fs24.readFileSync(master, "utf8");
+      }
+    }
+    const linked = [];
+    const failed = [];
+    for (const n of natives) {
+      if (isNativeAgentLinked(n, master)) {
+        linked.push(n);
+        continue;
+      }
+      try {
+        if (isFile3(n)) {
+          const nt = fs24.readFileSync(n, "utf8");
+          if (nt !== masterText) {
+            const bak = backupCopyOfFile(n, "pre-link", options);
+            log("backup native AGENTS.md before linking: " + bak);
+          }
+        }
+        atomicHardlinkToMaster(master, n);
+        if (isNativeAgentLinked(n, master))
+          linked.push(n);
+        else
+          failed.push({ path: n, error: "identity-mismatch-after-link" });
+      } catch (e) {
+        failed.push({ path: n, error: e?.code || String(e?.message || e) });
+        log("agents hardlink failed on " + n + ": " + (e?.code || e?.message));
+      }
+    }
+    return { ok: failed.length === 0, master, linked, failed, natives };
+  });
+}
+function atomicWriteText(file, text) {
+  const tmp = file + ".tmp-link-" + process.pid + "-" + Date.now();
+  fs24.writeFileSync(tmp, text, "utf8");
+  try {
+    fs24.renameSync(tmp, file);
+  } catch {
+    try {
+      fs24.unlinkSync(tmp);
+    } catch {}
+    fs24.writeFileSync(file, text, "utf8");
+  }
+}
+function openCodeAgentsFileCompat(options) {
+  return openCodeAgentsFile(options);
+}
+function dshNativeAgentsCompat(options) {
+  return dshGlobalAgentsFile(options);
+}
+function healAgentsHardlinks({ options = {}, log = () => {} } = {}) {
+  const master = path24.resolve(sharedAgentsFilePath(options));
+  if (!isFile3(master))
+    return false;
+  const natives = [openCodeAgentsFile(options), dshGlobalAgentsFile(options)].filter(Boolean).map((p) => path24.resolve(p));
+  const lockFile = path24.join(linkBackupDir(options), ".state", "agents-hardlink.lock");
+  return withFileLock(lockFile, () => {
+    let changed = false;
+    let masterText = fs24.readFileSync(master, "utf8");
+    let masterMtime = fs24.statSync(master).mtimeMs;
+    for (const n of natives) {
+      if (isNativeAgentLinked(n, master))
+        continue;
+      try {
+        const nInfo = statIdentity(n);
+        if (nInfo && isFile3(n)) {
+          const nt = fs24.readFileSync(n, "utf8");
+          if (nt !== masterText) {
+            if (nInfo.mtimeMs >= masterMtime) {
+              backupCopyOfFile(master, "master-before-heal", options);
+              fs24.writeFileSync(master, nt, "utf8");
+              masterText = nt;
+              masterMtime = fs24.statSync(master).mtimeMs;
+            } else {
+              backupCopyOfFile(n, "native-conflict", options);
+            }
+            changed = true;
+          }
+        }
+        atomicHardlinkToMaster(master, n);
+        if (!isNativeAgentLinked(n, master))
+          throw new Error("relink failed");
+        if (!changed)
+          changed = true;
+        log("agents hardlink healed: " + n);
+      } catch (e) {
+        log("agents hardlink heal failed on " + n + ": " + (e?.code || e?.message));
+      }
+    }
+    return changed;
+  });
+}
+function startAgentsHardlinkBridge(options = {}, log = () => {}) {
+  const off = options.nativeAgentsLinks === false || options.sharedAgents === false || ["0", "off", "false"].includes(String(process.env.OC_SHARED_AGENTS ?? "").toLowerCase());
+  if (off)
+    return { enabled: false, linked: false, dispose() {} };
+  let res = null;
+  try {
+    res = ensureAgentsHardlinks({ options, log });
+  } catch (e) {
+    log("agents hardlink init failed: " + (e?.message || e));
+  }
+  const linkedForAll = (() => {
+    const master = path24.resolve(sharedAgentsFilePath(options));
+    const ns = [openCodeAgentsFile(options), dshGlobalAgentsFile(options)].filter(Boolean);
+    return ns.length > 0 && ns.every((n) => isNativeAgentLinked(n, master));
+  })();
+  let stopped = false;
+  let timer = null;
+  const watchers = [];
+  const schedule = () => {
+    if (stopped)
+      return;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (!stopped)
+        healAgentsHardlinks({ options, log });
+    }, 500);
+    timer.unref?.();
+  };
+  const dirs = new Set([
+    path24.dirname(sharedAgentsFilePath(options)),
+    path24.dirname(openCodeAgentsFile(options)),
+    path24.dirname(dshGlobalAgentsFile(options))
+  ]);
+  for (const d of dirs) {
+    if (!isDir3(d))
+      continue;
+    try {
+      const w = fs24.watch(d, (ev, fn) => {
+        if (!fn || String(fn).toUpperCase() === "AGENTS.MD")
+          schedule();
+      });
+      w.on?.("error", () => {});
+      w.unref?.();
+      watchers.push(w);
+    } catch {}
+  }
+  const interval = setInterval(() => {
+    if (!stopped)
+      healAgentsHardlinks({ options, log });
+  }, 30000);
+  interval.unref?.();
+  return {
+    enabled: true,
+    linked: linkedForAll,
+    dispose() {
+      if (stopped)
+        return;
+      stopped = true;
+      clearTimeout(timer);
+      clearInterval(interval);
+      for (const w of watchers) {
+        try {
+          w.close();
+        } catch {}
+      }
+      watchers.length = 0;
+    }
+  };
+}
+function ensureSkillsJunctions({ options = {}, log = () => {} } = {}) {
+  const master = path24.resolve(sharedSkillsDir(options));
+  const lockDir = path24.join(linkBackupDir(options), ".state");
+  fs24.mkdirSync(master, { recursive: true });
+  fs24.mkdirSync(lockDir, { recursive: true });
+  return withFileLock(path24.join(lockDir, "skills-junction.lock"), () => {
+    const masterReal = fs24.realpathSync(master);
+    const items = [
+      { label: "opencode", dir: ocSkillsDirOf(options) },
+      { label: "dsh", dir: dshUserSkillsDir(options) }
+    ].filter((x) => x.dir && !samePathLoose(x.dir, master));
+    const linked = [];
+    const backedUp = [];
+    const skipped = [];
+    const failed = [];
+    for (const item of items) {
+      const n = path24.resolve(item.dir);
+      if (samePathLoose(n, master) || isPathInside2(master, n) || isPathInside2(n, master)) {
+        skipped.push({ path: n, reason: "overlap-or-nested-with-master" });
+        log("skills junction REFUSED due to nested master/native paths: native=" + n + " master=" + master);
+        continue;
+      }
+      try {
+        let lst = null;
+        try {
+          lst = fs24.lstatSync(n);
+        } catch {}
+        if (lst && lst.isSymbolicLink()) {
+          try {
+            const real = fs24.realpathSync(n);
+            if (isDir3(master) && samePathLoose(real, fs24.realpathSync(master))) {
+              linked.push(n);
+              continue;
+            }
+          } catch {}
+          if (lst) {
+            let targetAlive = false;
+            try {
+              fs24.statSync(n);
+              targetAlive = true;
+            } catch {
+              targetAlive = false;
+            }
+            if (targetAlive) {
+              skipped.push({ path: n, reason: "custom-symlink-kept" });
+              continue;
+            }
+            fs24.unlinkSync(n);
+            fs24.symlinkSync(masterReal, n, "junction");
+            linked.push(n);
+            continue;
+          }
+        }
+        if (lst && lst.isDirectory()) {
+          migrateLegacySkills({ source: n, target: master, dryRun: false, log: () => {} });
+          if (isDir3(n)) {
+            const bakRoot = path24.join(linkBackupDir(options), "dirs");
+            const bakDir = uniquePath(bakRoot, item.label + "-skills-original-" + new Date().toISOString().replace(/[:.]/g, "-"));
+            fs24.mkdirSync(path24.dirname(bakDir), { recursive: true });
+            try {
+              fs24.renameSync(n, bakDir);
+            } catch {
+              fs24.cpSync(n, bakDir, { recursive: true, errorOnExist: true, force: false });
+              fs24.rmSync(n, { recursive: true, force: true });
+            }
+            backedUp.push(bakDir);
+            log("skills native dir backed up before junction: " + bakDir);
+          }
+        } else if (lst) {
+          const bak = backupCopyOfFile(n, item.label + "-skills-file", options);
+          if (bak)
+            backedUp.push(bak);
+          fs24.unlinkSync(n);
+        }
+        fs24.mkdirSync(path24.dirname(n), { recursive: true });
+        fs24.symlinkSync(masterReal, n, "junction");
+        const realOk = isDir3(master) && samePathLoose(fs24.realpathSync(n), fs24.realpathSync(master));
+        if (realOk)
+          linked.push(n);
+        else
+          failed.push({ path: n, error: "realpath-mismatch-after-junction" });
+      } catch (e) {
+        failed.push({ path: n, error: e?.code || String(e?.message || e) });
+        log("skills junction failed on " + n + ": " + (e?.code || e?.message));
+      }
+    }
+    const allExpectedOk = items.every((it) => {
+      const targetP = path24.resolve(it.dir);
+      if (skipped.some((x) => x.path === targetP))
+        return true;
+      return linked.some((lp) => samePathLoose(lp, targetP)) && !failed.some((f) => samePathLoose(f.path, targetP));
+    });
+    return { ok: failed.length === 0 && allExpectedOk, master, linked, backedUp, skipped, failed, expectedCount: items.length };
+  });
+}
+function startSkillsJunctionBridge(options = {}, log = () => {}) {
+  const off = options.skillsNativeLinks === false || options.sharedSkills === false || ["0", "off", "false"].includes(String(process.env.OC_SHARED_SKILLS ?? "").toLowerCase());
+  if (off)
+    return { enabled: false, ok: false, dispose() {} };
+  let res = null;
+  try {
+    res = ensureSkillsJunctions({ options, log });
+  } catch (e) {
+    log("skills junction init failed: " + (e?.message || e));
+  }
+  let stopped = false;
+  let timer = null;
+  const interval = setInterval(() => {
+    if (stopped)
+      return;
+    try {
+      ensureSkillsJunctions({ options, log });
+    } catch {}
+  }, 60000);
+  interval.unref?.();
+  return {
+    enabled: true,
+    ok: !!(res && res.ok),
+    dispose() {
+      stopped = true;
+      clearTimeout(timer);
+      clearInterval(interval);
+    }
+  };
+}
+
+// lib/dsh.js
+import fs25 from "node:fs";
+import os7 from "node:os";
+import path25 from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 var name = "oc-memoir";
 var inject = ["tools"];
-var HERE = path23.dirname(fileURLToPath(import.meta.url));
+var HERE = path25.dirname(fileURLToPath(import.meta.url));
 var CACHE_MS = 60000;
 var DIR_CACHE_MS = 20000;
 var SOURCE_KIND = "oc-memoir";
 var MOUNTED_KEY = Symbol.for("oc-memoir.dsh-mounted-roots");
 var CORDIS_ROOT_KEY = Symbol.for("cordis.root");
-function offFlag2(value) {
+function offFlag3(value) {
   return ["0", "off", "false"].includes(String(value ?? "").trim().toLowerCase());
 }
-function isDir3(p) {
+function isDir4(p) {
   if (!p)
     return false;
   try {
-    return fs23.statSync(p).isDirectory();
+    return fs25.statSync(p).isDirectory();
   } catch {
     return false;
   }
@@ -5696,7 +6613,7 @@ function optionalService(ctx, key) {
 function explicitBookTarget(config) {
   for (const candidate of [config?.bookDir, process.env.OC_MEMORY_BOOK]) {
     if (candidate)
-      return path23.resolve(expandHomeDir(candidate));
+      return path25.resolve(expandHomeDir(candidate));
   }
   return "";
 }
@@ -5777,21 +6694,54 @@ function apply(ctx, config = {}) {
   }
   const home = defaultHome();
   const mode = projectMemoryMode(config);
-  const explicit = explicitBookTarget(config);
+  let explicit = explicitBookTarget(config);
   const sharedBook = sharedMemoryDir(home);
   const fallbackProjectDir = config.projectDir || process.cwd();
-  const autoInitOn = config.autoInit !== false && !offFlag2(process.env.OC_MEMORY_AUTO_INIT);
-  const migrateOn = config.migrate !== false && !offFlag2(process.env.OC_MEMORY_MIGRATE);
-  const logFile = path23.resolve(expandHomeDir(config.logFile || process.env.OC_MEMORY_LOG || path23.join(os6.tmpdir(), "oc-memoir.log")));
+  const autoInitOn = config.autoInit !== false && !offFlag3(process.env.OC_MEMORY_AUTO_INIT);
+  const migrateOn = config.migrate !== false && !offFlag3(process.env.OC_MEMORY_MIGRATE);
+  const logFile = path25.resolve(expandHomeDir(config.logFile || process.env.OC_MEMORY_LOG || path25.join(os7.tmpdir(), "oc-memoir.log")));
   function log(message) {
     try {
-      fs23.mkdirSync(path23.dirname(logFile), { recursive: true });
-      fs23.appendFileSync(logFile, "[" + new Date().toISOString() + "] " + message + `
+      fs25.mkdirSync(path25.dirname(logFile), { recursive: true });
+      fs25.appendFileSync(logFile, "[" + new Date().toISOString() + "] " + message + `
 `);
     } catch {}
   }
-  if (!explicit && mode !== "only" && migrateOn) {
-    migrateLegacyMemory({ home, target: sharedBook, log });
+  try {
+    const stdOld = [previousSharedMemoryDir(home), legacyOpenCodeMemoryDir(home)].map((x) => path25.resolve(x));
+    const isStdOldExplicit = explicit && stdOld.includes(path25.resolve(explicit));
+    runLegacyPathMigration({ ...config, migrate: migrateOn, skipMemory: !!explicit && !isStdOldExplicit || mode === "only" }, { log });
+    const red = resolveMigratedBookOverride(explicit, { home });
+    if (red.redirected) {
+      log("explicit bookDir redirected from migrated old default to " + red.dir);
+      explicit = red.dir;
+    }
+  } catch (error) {
+    log("path-migration-failed (dsh): " + (error?.message || error));
+  }
+  let skillsJunctionBridge = null;
+  let agentsHardlinkBridge = null;
+  try {
+    skillsJunctionBridge = startSkillsJunctionBridge(config, log);
+    agentsHardlinkBridge = startAgentsHardlinkBridge(config, log);
+    if (typeof ctx.effect === "function") {
+      ctx.effect(() => {
+        let done = false;
+        return () => {
+          if (!done) {
+            done = true;
+            try {
+              skillsJunctionBridge?.dispose?.();
+            } catch {}
+            try {
+              agentsHardlinkBridge?.dispose?.();
+            } catch {}
+          }
+        };
+      }, "oc-memoir: native links bridges");
+    }
+  } catch (error) {
+    log("native-links-start-failed (dsh): " + (error?.message || error));
   }
   if (sharedAgentsEnabled(config)) {
     try {
@@ -5799,8 +6749,17 @@ function apply(ctx, config = {}) {
     } catch (error) {
       log("shared-agents template failed: " + (error?.message || error));
     }
-    const spShared = isNativeDshGlobalAgents(config) ? null : optionalService(ctx, "systemPrompt");
-    if (isNativeDshGlobalAgents(config)) {
+    const ocHardlink = (() => {
+      try {
+        return isNativeAgentLinked(dshGlobalAgentsFile(config), sharedAgentsFilePath(config));
+      } catch {
+        return false;
+      }
+    })();
+    const spShared = isNativeDshGlobalAgents(config) || ocHardlink ? null : optionalService(ctx, "systemPrompt");
+    if (ocHardlink) {
+      log("dsh shared AGENTS.md uses native $DSH_HOME hardlink to master (no section)");
+    } else if (isNativeDshGlobalAgents(config)) {
       log("dsh shared AGENTS.md uses native user-global loader: " + (config.sharedAgentsFile || "~/.agents/AGENTS.md"));
     }
     if (spShared && typeof spShared.section === "function") {
@@ -5817,7 +6776,7 @@ function apply(ctx, config = {}) {
       }
     }
   }
-  const skillsBridgeOff = config.sharedSkills === false || offFlag2(process.env.OC_SHARED_SKILLS);
+  const skillsBridgeOff = config.sharedSkills === false || offFlag3(process.env.OC_SHARED_SKILLS);
   if (!skillsBridgeOff) {
     let providerControl = null;
     const skillsService = optionalService(ctx, "skills");
@@ -5891,7 +6850,7 @@ function apply(ctx, config = {}) {
         }
       }
     }
-    if (dir && isDir3(dir) && !ensuredDirs.has(dir)) {
+    if (dir && isDir4(dir) && !ensuredDirs.has(dir)) {
       try {
         initBook(dir);
       } catch {}
@@ -5946,16 +6905,16 @@ function apply(ctx, config = {}) {
   function rulesFileFor(bookDir) {
     const custom = config.rulesFile || process.env.OC_MEMORY_RULES;
     if (custom)
-      return path23.resolve(expandHomeDir(custom));
-    return bookDir ? path23.join(bookDir, "recall-rules.json") : path23.resolve(HERE, "..", "recall-rules.json");
+      return path25.resolve(expandHomeDir(custom));
+    return bookDir ? path25.join(bookDir, "recall-rules.json") : path25.resolve(HERE, "..", "recall-rules.json");
   }
   function disabled(bookDir) {
     if (config.enabled === false)
       return true;
-    if (offFlag2(process.env.OC_MEMORY_RECALL))
+    if (offFlag3(process.env.OC_MEMORY_RECALL))
       return true;
     try {
-      if (bookDir && fs23.existsSync(path23.join(bookDir, ".recall-off")))
+      if (bookDir && fs25.existsSync(path25.join(bookDir, ".recall-off")))
         return true;
     } catch {}
     return false;
@@ -6160,14 +7119,14 @@ function expandHome2(p) {
   if (s === "~")
     return home;
   if (s.startsWith("~/") || s.startsWith("~\\"))
-    return path24.join(home, s.slice(2));
+    return path26.join(home, s.slice(2));
   return s;
 }
 function explicitBookTarget2(options) {
   for (const c of [options.bookDir, process.env.OC_MEMORY_BOOK]) {
     if (!c)
       continue;
-    return path24.resolve(expandHome2(c));
+    return path26.resolve(expandHome2(c));
   }
   return "";
 }
@@ -6179,22 +7138,32 @@ var plugin = {
   async setup(ctx) {
     const options = ctx?.options || {};
     const projectDir = ctx?.location?.directory || process.cwd();
-    const here = path24.dirname(fileURLToPath2(import.meta.url));
-    const logFile = options.logFile || process.env.OC_MEMORY_LOG || path24.join(os7.tmpdir(), "oc-memoir.log");
+    const here = path26.dirname(fileURLToPath2(import.meta.url));
+    const logFile = options.logFile || process.env.OC_MEMORY_LOG || path26.join(os8.tmpdir(), "oc-memoir.log");
     function log(msg) {
       try {
-        fs24.mkdirSync(path24.dirname(logFile), { recursive: true });
-        fs24.appendFileSync(logFile, `[${new Date().toISOString()}] ${msg}
+        fs26.mkdirSync(path26.dirname(logFile), { recursive: true });
+        fs26.appendFileSync(logFile, `[${new Date().toISOString()}] ${msg}
 `);
       } catch {}
     }
     const mode = projectMemoryMode(options);
-    const explicit = explicitBookTarget2(options);
-    if (!explicit && mode !== "only") {
-      if (options.migrate !== false && !["0", "off", "false"].includes(String(process.env.OC_MEMORY_MIGRATE ?? "").toLowerCase())) {
-        migrateLegacyMemory({ home: defaultHome(), log });
-      }
+    const rawExplicit = explicitBookTarget2(options);
+    let explicit = rawExplicit;
+    try {
+      const stdOld = [previousSharedMemoryDir(defaultHome()), legacyOpenCodeMemoryDir(defaultHome())].map((x) => path26.resolve(x));
+      const isStdOldExplicit = rawExplicit && stdOld.includes(path26.resolve(rawExplicit));
+      runLegacyPathMigration({ ...options, skipMemory: !!rawExplicit && !isStdOldExplicit || mode === "only" }, { log });
+    } catch (e) {
+      log("path-migration-failed: " + (e && e.message || e));
     }
+    try {
+      const red = resolveMigratedBookOverride(explicit, { home: defaultHome() });
+      if (red.redirected) {
+        log("bookDir 指向已迁移的旧默认路径，已自动重定向到 " + red.dir + "（建议移除配置中的旧 bookDir）");
+        explicit = red.dir;
+      }
+    } catch {}
     let bookDir = resolveBookDir({
       explicit,
       projectDir,
@@ -6218,6 +7187,12 @@ var plugin = {
         }
       }
     }
+    let skillsJunctionBridge = null;
+    try {
+      skillsJunctionBridge = startSkillsJunctionBridge(options, log);
+    } catch (e) {
+      log("skills-junction-bridge-start-failed: " + (e && e.message || e));
+    }
     let skillsBridge = null;
     const skillsBridgeOff = options.sharedSkills === false || ["0", "off", "false"].includes(String(process.env.OC_SHARED_SKILLS ?? "").toLowerCase());
     if (!skillsBridgeOff) {
@@ -6227,13 +7202,31 @@ var plugin = {
         log("skills-bridge-start-failed: " + (e && e.message || e));
       }
     }
-    let agentsBridge = null;
+    let agentsHardlinkBridge = null;
     try {
-      agentsBridge = attachOpenCodeSharedAgents(ctx, { options, log });
+      agentsHardlinkBridge = startAgentsHardlinkBridge(options, log);
     } catch (e) {
-      log("agents-bridge-start-failed: " + (e && e.message || e));
+      log("agents-hardlink-bridge-start-failed: " + (e && e.message || e));
     }
-    const rulesFile = options.rulesFile || process.env.OC_MEMORY_RULES || (bookDir ? path24.join(bookDir, "recall-rules.json") : path24.join(here, "recall-rules.json"));
+    let agentsBridge = null;
+    const ocAgentLinked = (() => {
+      try {
+        return isNativeAgentLinked(openCodeAgentsFile(options), sharedAgentsFilePath(options));
+      } catch {
+        return false;
+      }
+    })();
+    if (ocAgentLinked) {
+      log("AGENTS.md served natively via hardlink to master (entry.put injection skipped)");
+      agentsBridge = { enabled: true, viaHardlink: true, dispose() {} };
+    } else {
+      try {
+        agentsBridge = attachOpenCodeSharedAgents(ctx, { options, log });
+      } catch (e) {
+        log("agents-bridge-start-failed: " + (e && e.message || e));
+      }
+    }
+    const rulesFile = options.rulesFile || process.env.OC_MEMORY_RULES || (bookDir ? path26.join(bookDir, "recall-rules.json") : path26.join(here, "recall-rules.json"));
     const state = {
       bookAt: 0,
       book: new Map,
@@ -6267,7 +7260,7 @@ var plugin = {
       if (["0", "off", "false"].includes(env))
         return "env OC_MEMORY_RECALL";
       try {
-        if (bookDir && fs24.existsSync(path24.join(bookDir, ".recall-off")))
+        if (bookDir && fs26.existsSync(path26.join(bookDir, ".recall-off")))
           return ".recall-off";
       } catch {}
       return "";
@@ -6463,7 +7456,13 @@ var plugin = {
         skillsBridge?.dispose?.();
       } catch {}
       try {
+        skillsJunctionBridge?.dispose?.();
+      } catch {}
+      try {
         agentsBridge?.dispose?.();
+      } catch {}
+      try {
+        agentsHardlinkBridge?.dispose?.();
       } catch {}
       log("plugin disposed");
     };

@@ -682,17 +682,23 @@ inject session=ses_xxx key=oc-memoir chars=234 items=GHELPE-26112201
 
 ---
 
-## 共用一份共享 AGENTS.md（非破坏注入，OpenCode ↔ DSH）
+## 共享主体与原生链接（AGENTS.md + skills）
 
-插件默认提供一份独立的共享文件（默认 `~/.agents/AGENTS.md`（DSH 原生加载、OpenCode 插件注入）），把同一份正文同时注入 OpenCode 与 DSH，**绝不修改两端各自的原生全局 `AGENTS.md`**（OpenCode 的 `~/.config/opencode/AGENTS.md` 与 DSH 的 `$DSH_HOME/AGENTS.md` 原样保留、各自原生加载）。
+为保证 DSH 和 OpenCode 的原生加载器各自从“自己目录”读到同一份内容，插件默认采用 **主体放在 `~/.agents` + 原生目录链接指回主体** 的方式：
 
-- **共享文件位置**：默认 `~/.agents/AGENTS.md`（DSH 原生直接加载该路径，因此 DSH 不再重复挂 section；OpenCode 由插件注入），可用 `sharedAgentsFile` 或环境变量 `OC_SHARED_AGENTS_FILE` 指定别处。首次运行以独占模式创建模板（已存在则不覆盖）。
-- **注入方式**：
-  - OpenCode：通过官方 `ctx.session.instructions.entry.put`（键名 `shared-agents`）作为 durable instruction entry 注入，内容变化在下一 step 边界自动通知模型；共享正文清空时自动 `entry.remove`。
-  - DSH：默认文件为 DSH 原生用户级路径 `~/.agents/AGENTS.md`，直接由 DSH 原生指令加载器读取（插件自动跳过 section 避免重复）；若改成自定义非原生路径，则通过 `ctx.systemPrompt.section` 动态注入。
-- **注释不注入**：`<!-- ... -->` HTML 注释只供人阅读说明，注入前自动剥离；默认模板正文为空（0 字注入，零干扰）。
-- **与原生文件的关系**：原生 `AGENTS.md` 是各端自身的基础准则；共享文件只放你希望两端额外共同遵守的规则，避免写重复内容。项目级 `AGENTS.md` 仍按各项目独立加载。
-- **开关与 CLI**：`sharedAgents: false` 或环境变量 `OC_SHARED_AGENTS=0` 关闭。CLI `oc-memoir shared-agents` 查看共享文件路径与有效正文字数；`oc-memoir shared-agents --create` 创建空模板。
+| 项目 | 唯一主体（真实数据所在） | OpenCode 原生路径 | DSH 原生路径 | 链接方式 |
+|---|---|---|---|---|
+| `AGENTS.md` | `~/.agents/AGENTS.md` | `<OpenCode配置目录>/AGENTS.md` | `$DSH_HOME/AGENTS.md`（Desktop 为 `.../harness/AGENTS.md`） | NTFS 硬链接（无需管理员，共享同一 inode） |
+| 技能库 | `~/.agents/skills` | `<OpenCode配置目录>/skills` | `$DSH_HOME/skills` | 目录 junction（无需管理员） |
+
+- **为什么不用文件 `symlink`**：Windows 普通权限创建文件符号链接会报 `EPERM`；NTFS 硬链接与目录 junction 都不需要管理员权限。DSH 原生还会把 `$DSH_HOME/AGENTS.md` 与 `~/.agents/AGENTS.md` 视为同一用户级候选组（同内容只渲染一次），所以主体只经原生路径加载一次。
+- **首次接入零丢失**：
+  - `AGENTS.md`：若主文件还是空模板，先把两端现有原生 `AGENTS.md` 正文合并进主文件（覆盖原生路径前把原文件字节备份到 `~/.local/share/oc-memoir-link-backups/files/`，绝不在原生目录留 `.bak`）。
+  - `skills`：先把原生 `skills` 目录里的技能**非覆盖并入** `~/.agents/skills`（同名保留主库版本），再把原目录整体移动到 `~/.local/share/oc-memoir-link-backups/dirs/` 备份，原地建 junction 指向主库。新增/修改 `~/.agents/skills` 下的技能，两端原生目录立即同步可见。
+- **原生加载、插件不重复注入**：检测到原生路径已硬链接/链接到主体时，OpenCode 自动跳过 `entry.put` 和 `skill.transform` 注入、DSH 跳过 `systemPrompt.section`，完全由宿主原生加载器读取并监听主文件。
+- **断链自愈**：编辑器若用「写临时文件再改名」保存导致硬链接断开，插件监听器在约 0.5 秒内把较新的内容写回主体并重新建立硬链接。
+- **降级兜底**：若文件系统不支持硬链接（例如主库与配置目录不在同一个 NTFS 卷），自动回退到官方注入（OpenCode `entry.put` / DSH `systemPrompt.section`），仍从同一个 `~/.agents/AGENTS.md` 读取。
+- **开关**：`nativeAgentsLinks: false`（或 `OC_SHARED_AGENTS=0`）关闭硬链接桥；`skillsNativeLinks: false`（或 `sharedSkills: false` / `OC_SHARED_SKILLS=0`）关闭技能 junction 桥；`linkBackupDir` 可自定义外部备份目录。
 
 ## 稳定性加固与反向审计结论（v1.11.1）
 

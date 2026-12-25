@@ -30,9 +30,10 @@ import { dueCheck, consolidate as runConsolidate, THRESHOLD } from "../lib/conso
 import { enrichFile, enrichStats, plan as planEnrich, runEnrich, showEnrich } from "../lib/enrich.js";
 import { defaultHome, legacyOpenCodeMemoryDir, migrateLegacyMemory, previousSharedMemoryDir, sharedMemoryDir, openCodeConfigDir } from "../lib/shared-memory.js";
 import { listSkillItems, pruneLegacySkillLinks, sharedSkillsDir, openCodeSkillsDir, dshUserSkillsDir } from "../lib/skills-bridge.js";
+import { runLegacyPathMigration } from "../lib/path-migration.js";
 import { sharedAgentsFilePath, readSharedAgentsBody, ensureSharedAgentsFile, isNativeDshGlobalAgents } from "../lib/agents-bridge.js";
 
-const VERSION = "1.11.2";
+const VERSION = "1.11.3";
 
 function parseArgs(argv) {
   const out = { _: [], json: false, stale: true };
@@ -1396,11 +1397,31 @@ function cmdSharedAgents(args) {
   return 0;
 }
 
+// ---------------------------------------------------------------- migrate-home
+
+function cmdMigrateHome(args) {
+  const dryRun = !args.apply;
+  const r = runLegacyPathMigration({}, { dryRun, log: () => {} });
+  const mem = r.memory || {};
+  const sk = r.skills || {};
+  const ag = r.agentsFile || {};
+  const lines = [
+    dryRun ? "旧机路径迁移预览（只读，未改动任何文件；加 --apply 执行）：" : "旧机路径迁移执行结果（非覆盖）：",
+    "  记忆库 → " + (mem.target || "（默认路径）") + "：" + (mem.reason || mem.action || (mem.changed ? "已迁移/合并" : "无旧库需迁移")) + (Array.isArray(mem.merges) ? "（合并明细 " + mem.merges.length + " 项）" : ""),
+    "  共享技能 → " + (sk.target || "") + "：拟/已移入 " + (sk.moved || 0) + " 个真技能，跳过同名已有 " + (sk.skippedExisting || 0) + " 个" + (sk.leftoverDir && sk.source ? "（源目录保留于 " + sk.source + "，未强删）" : ""),
+    "  共享 AGENTS.md → " + (ag.target || "") + "：" + (ag.migrated ? "已迁移/合并（" + ag.reason + "）" : (ag.reason || "无需迁移")),
+    dryRun ? "确认后执行：双击包根目录 migrate-to-dot-agents.bat，或运行 oc-memoir migrate-home --apply。" : "迁移完成。请重启一次 OpenCode 与 DSH 使宿主全部加载新路径。",
+  ];
+  emit(args, lines.join("\n"), r);
+  return 0;
+}
+
 function help() {
   return `oc-memoir v${VERSION}
 
 用法：
   oc-memoir init [--project] [--dir <path>] [--force]   从零生成记忆册
+  oc-memoir migrate-home [--apply]                        旧机路径迁移到 ~/.agents（默认只读预览，非覆盖）
   oc-memoir distill [--apply] [--json]                  蒸馏候选；--apply 写成 daily 草稿
   oc-memoir consolidate [--if-due] [--apply] [--json]   daily → weekly 归并 + 90 天归档
                                                          --if-due 只判断该不该跑（退出码 0=该跑）
@@ -1449,6 +1470,7 @@ async function main() {
   if (cmd === "view") return cmdView(args);
   if (cmd === "audit") return cmdAudit(args);
   if (cmd === "skills") return cmdSkills(args);
+  if (cmd === "migrate-home") return cmdMigrateHome(args);
   if (cmd === "shared-skills") return cmdSharedSkills(args);
   if (cmd === "shared-agents") return cmdSharedAgents(args);
   if (cmd === "why") return cmdWhy(args);
